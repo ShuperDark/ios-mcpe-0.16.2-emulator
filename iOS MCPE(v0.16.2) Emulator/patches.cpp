@@ -6,8 +6,10 @@
 #include "cpu.h"
 #include "hle.h"
 #include "macho.h"
+#include "shaderpack.h"
 #include "window.h"
 
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -92,6 +94,105 @@ void hook_screen_type(Cpu& c) {
     c.set_x(0, c.call(*gptr<u64>(*gptr<u64>(self) + 0x330), {self}));
 }
 
+// Dimension::getTimeOfDay(int time, float partial): the sun's angle (0..1, 0 = noon) for the
+// shader packs (the sun, the shadows); the same value is returned (shaderpack::time_of_day)
+constexpr gaddr kGetTimeOfDay = 0x10085446c;
+void hook_time_of_day(Cpu& c) { c.set_s(0, shaderpack::time_of_day((int)(u32)c.x(1), c.s(0), false)); }
+
+// LevelRenderer::computeCameraPos(float partial): the camera's position, kept at +8360 (Vec3)
+constexpr gaddr kComputeCameraPos = 0x1003fe7c8;
+gaddr g_orig_compute_camera = 0;
+u64 g_camera_entity = 0;
+void hook_compute_camera(Cpu& c) {
+    u64 self = c.x(0);
+    c.call(g_orig_compute_camera, {self});  // (s0, the partial tick, is passed on as it is)
+    const float* p = gptr<float>(self + 8360);
+    // +8396 / +8398: the camera is under water / lava (set when the fog is made; Android +7528 / +7530)
+    int eye = *gptr<u8>(self + 8396) ? 1 : *gptr<u8>(self + 8398) ? 2 : 0;
+    shaderpack::set_camera(p[0], p[1], p[2], eye);
+    // the camera's entity (the client at +0x18e8; MinecraftClient::getCameraEntity, 0x100082ad4: +0x128, else +0x210)
+    u64 client = *gptr<u64>(self + 0x18e8);
+    u64 cam = client ? *gptr<u64>(client + 0x128) : 0;
+    if (client && !cam) cam = *gptr<u64>(client + 0x210);
+    g_camera_entity = cam;
+    // Entity::getDimensionId (Android: +36): 0 the overworld, 1 the nether, 2 the end
+    int dim = cam ? *gptr<int>(cam + 56) : -1;
+    shaderpack::set_dimension(dim >= 0 && dim <= 2 ? dim : -1);
+}
+
+// EntityShaderManager::_setupShaderParameters(Entity& (x1), ...): the shader constants of an entity's draws (all its
+// overloads end here): the shader packs are told whether it is the camera's entity (the player in third person)
+constexpr gaddr kSetupEntityShader = 0x1004123c0;
+constexpr gaddr kSetupEntityShaderColor = 0x100412588;  // its call of LightTexture::getColorForUV returns here
+gaddr g_orig_setup_entity_shader = 0;
+void hook_setup_entity_shader(Cpu& c) {
+    shaderpack::set_draw_entity(c.x(1) != 0 && c.x(1) == g_camera_entity);
+    c.call(g_orig_setup_entity_shader, {c.x(0), c.x(1), c.x(2), c.x(3), c.x(4), c.x(5), c.x(6), c.x(7)});  // (s0..s4 as they are)
+}
+
+// ItemInHandRenderer::tick(): the held item (a copy at +152, an ItemInstance: Block* at +24; Block::mId at +8)
+constexpr gaddr kItemInHandTick = 0x1003efb1c;
+// Block::mLightEmission[256] (0..15) and the ADD of its address in Block::getLightEmission. NotEnoughIDsPE (16-bit
+// ids, Block::mId 2 bytes) moves the table to one of 65536 entries: the ADD becomes an LDR of its pointer, kept in
+// the old table at the ids 232..239.
+constexpr gaddr kLightEmission = 0x1012D21A0;
+constexpr gaddr kLightEmissionAdd = 0x1007d9fbc;
+gaddr g_orig_item_tick = 0;
+void hook_item_tick(Cpu& c) {
+    u64 self = c.x(0);
+    c.call(g_orig_item_tick, {self});
+    const u8* item = gptr<u8>(self + 152);
+    int id = 0, light = 0;
+    if (item[0] != 0) {  // count
+        u64 block = *reinterpret_cast<const u64*>(item + 24);
+        if (block) {
+            bool neid = (rd32(kLightEmissionAdd) & 0xFFC00000u) == 0xF9400000u;  // LDR Xd, [Xn, #imm]
+            gaddr table = neid ? rd64(kLightEmission + 232) : 0;
+            int id16 = neid ? *gptr<u16>(block + 8) : *gptr<u8>(block + 8);
+            light = table ? *gptr<u8>(table + id16) : *gptr<u8>(kLightEmission + (id16 & 0xff));
+            // the packs know Java's ids: a 16-bit block (a copy of a vanilla one) counts as the block of its low byte
+            id = id16 > 255 ? id16 & 0xff : id16;
+        }
+    }
+    shaderpack::set_held_block(id, light > 15 ? 15 : light);
+}
+
+// LightTexture::getColorForUV(uchar const* uv) -> Color (s0..s3): the colour of the light uv[0] (row) / uv[1] (column)
+// of the lightmap (LightTexture::mLastUploadedData, 16 x 16 RGBA), between the cells as the game does. The entities
+// are lit with it (TILE_LIGHT_COLOR); the shader packs get the light levels instead (shaderpack::on_light_color).
+// Replaced as a whole (the same computation, in the same order).
+constexpr gaddr kGetColorForUV = 0x100411790;
+constexpr gaddr kLightmapData = 0x10126b668;   // u32* LightTexture::mLastUploadedData
+constexpr gaddr kLightmapScale = 0x100f97710;  // float 1/255
+void hook_color_for_uv(Cpu& c) {
+    const u8* uv = gptr<u8>(c.x(0));
+    const u32* data = gptr<u32>(rd64(kLightmapData));
+    auto coord = [](u8 v) {
+        float f = (float)v + -0.5f;
+        if (!(f >= 0.0f)) f = 0.0f;
+        else if (f >= 15.0f) f = 14.0f;
+        return f;
+    };
+    float x = coord(uv[1]), y = coord(uv[0]);
+    int col = (int)x - ((float)(int)x > x), row = (int)y - ((float)(int)y > y);
+    float fx = x - (float)col, fy = y - (float)row;
+    float color[4] = {0, 0, 0, 0};
+    if (data) {
+        u32 a = data[row * 16 + col], b = data[row * 16 + col + 1], d = data[row * 16 + 16 + col], e = data[row * 16 + 16 + col + 1];
+        float k = *gptr<float>(kLightmapScale);
+        for (int i = 0; i < 4; i++) {
+            auto ch = [i](u32 v) { return (float)(int)((v >> (8 * i)) & 0xff); };
+            float top = std::fma(ch(b), fx, ch(a) * (1.0f - fx)) * (1.0f - fy);
+            float bottom = std::fma(ch(e), fx, ch(d) * (1.0f - fx));
+            color[i] = std::fma(bottom, fy, top) * k;
+        }
+    }
+    for (int i = 0; i < 4; i++) c.set_s(i, color[i]);
+    shaderpack::on_light_color(uv[1], uv[0], color);
+    // other things lit by the game's light (block entities...): not the camera's entity
+    if (c.x(30) != kSetupEntityShaderColor) shaderpack::set_draw_entity(false);
+}
+
 }  // namespace
 
 void game_resized(int w, int h) {
@@ -119,6 +220,36 @@ void apply(MachImage& img) {
             LOGW("patch: getUIScreenType has unexpected code %08x %08x", code[0], code[1]);
         }
     }
+    {
+        u32* code = gptr<u32>(kGetTimeOfDay);
+        // the function computes ((time % 24000) + partial) / 24000 and Java's easing; it is replaced as a whole
+        if (code[0] == 0x93407c28 && code[1] == 0x52a0aec9) {  // sxtw x8, w1; mov w9, #0x5760000 ...
+            gaddr stub = hle::add_function("emu_hook_time_of_day", hook_time_of_day, false);
+            code[0] = 0x58000050;  // ldr x16, #8
+            code[1] = 0xd61f0200;  // br x16
+            *reinterpret_cast<u64*>(code + 2) = stub;
+        } else {
+            LOGW("patch: Dimension::getTimeOfDay has unexpected code %08x %08x (shader packs get no time of day)", code[0], code[1]);
+        }
+    }
+    if (hle::hook_guest(kComputeCameraPos, hle::add_function("emu_hook_compute_camera", hook_compute_camera, true), &g_orig_compute_camera) != 0)
+        LOGW("patch: LevelRenderer::computeCameraPos not hooked (shader packs get no camera position)");
+    {
+        u32* code = gptr<u32>(kGetColorForUV);
+        if (code[0] == 0x3d400400 && code[1] == 0x7e21d800) {  // ldr b0, [x0, #1]; ucvtf s0, s0
+            gaddr stub = hle::add_function("emu_hook_color_for_uv", hook_color_for_uv, false);
+            code[0] = 0x58000050;  // ldr x16, #8
+            code[1] = 0xd61f0200;  // br x16
+            *reinterpret_cast<u64*>(code + 2) = stub;
+        } else {
+            LOGW("patch: LightTexture::getColorForUV has unexpected code %08x %08x (shader packs get no light of entities)", code[0], code[1]);
+        }
+    }
+    if (hle::hook_guest(kSetupEntityShader, hle::add_function("emu_hook_setup_entity_shader", hook_setup_entity_shader, true),
+                        &g_orig_setup_entity_shader) != 0)
+        LOGW("patch: EntityShaderManager::_setupShaderParameters not hooked (shader packs blur the player in third person)");
+    if (hle::hook_guest(kItemInHandTick, hle::add_function("emu_hook_item_in_hand_tick", hook_item_tick, true), &g_orig_item_tick) != 0)
+        LOGW("patch: ItemInHandRenderer::tick not hooked (shader packs get no held item)");
     const MachSection* cl = img.find_section("__DATA", "__objc_classlist");
     if (!cl) return;
     if (gaddr ml = find_method_list(cl, "minecraftpeViewController"))

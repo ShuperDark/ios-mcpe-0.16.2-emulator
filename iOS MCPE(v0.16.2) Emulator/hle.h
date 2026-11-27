@@ -48,6 +48,8 @@ void prof_report(double seconds);  // EMU_PROFILE: slowest HLE functions  // rec
 void run_deferred(Cpu& c, u32 idx);
 // Register a host function at runtime (e.g. for synthesized callbacks)
 gaddr add_function(const char* name, Handler h, bool reentrant = false);
+// Redirects the guest function at `target` to `replacement` (as emu_hook for mods); *original: a trampoline
+int hook_guest(u64 target, u64 replacement, u64* original);
 
 // ---- argument marshaling (Apple arm64 ABI) ----
 struct ArgState {

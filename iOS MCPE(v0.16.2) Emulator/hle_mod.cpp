@@ -35,7 +35,8 @@ HLE_FUNC(emu_game_base, u64, ()) {
 // Returns 0 on success. Call it from the mod's constructor (before the game runs the
 // target for the first time) - code that was already translated by the JIT keeps
 // running the old version on threads other than the calling one.
-HLE_FUNC(emu_hook, int, (u64 target, u64 replacement, u64* original)) {
+HLE_FUNC(emu_hook, int, (u64 target, u64 replacement, u64* original)) { return hle::hook_guest(target, replacement, original); }
+int hle::hook_guest(u64 target, u64 replacement, u64* original) {
     if (!target || !replacement || !vmem::is_mapped(target, 16)) {
         LOGW("[mod] emu_hook: bad address %llx", (unsigned long long)target);
         return -1;

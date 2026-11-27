@@ -46,10 +46,31 @@ void emu_pick_image_cancel(void);
 // a phone sends the file it picked (a .zip, or a lone .pmx / .pmd: check the first bytes).
 void emu_pick_model_begin(void);
 
-// Sound file picker (answered through emu_pick_image_poll / take): an .mp3 or .ogg file.
+// Sound file picker (answered through emu_pick_image_poll / take): an .mp3, .ogg or .wav file.
 void emu_pick_sound_begin(void);
 
-// Sounds: emu_sound_load decodes an MP3 or Ogg Vorbis file (its bytes) and returns a sound
+// Several sound files at once (answered through emu_pick_image_poll / take): always a ZIP archive of the picked
+// files (stored, UTF-8 names, even for one file); emu_pick_name gives the first one's name.
+void emu_pick_sounds_begin(void);
+
+// MMD motion picker (answered through emu_pick_image_poll / take): a .vmd file.
+void emu_pick_motion_begin(void);
+// The name of the file the last picker returned (UTF-8, without its folder) into out (n bytes
+// with the terminating 0; cut at a whole character); returns the name's length (0 = unknown).
+// Call it after emu_pick_image_poll returned 1.
+int emu_pick_name(char* out, size_t n);
+
+// A button on the screen of the phone connected to the remote screen, at the left edge of the
+// game, drawn with the game's button texture: mode 0 hidden, 1 shown, 2 transparent (still
+// tappable). emu_overlay_taps returns how many times it was tapped since the last call.
+void emu_overlay_button(int mode, const char* label);
+int emu_overlay_taps(void);
+
+// 1 while the key (a Windows virtual-key code, e.g. 'P' = 0x50) is held down, the emulator's
+// window is in front and no text field takes the keys.
+int emu_key_down(int vk);
+
+// Sounds: emu_sound_load decodes an MP3, Ogg Vorbis or WAV (PCM / float) file (its bytes) and returns a sound
 // id (0 = cannot decode); emu_sound_play mixes it into the game's audio output (volume 1 =
 // as recorded) and returns a voice id; emu_sound_stop stops a voice (0 = every voice of
 // every mod); emu_sound_playing tells whether a voice still plays; emu_sound_free forgets a
@@ -59,6 +80,12 @@ void emu_sound_free(int sound);
 int emu_sound_play(int sound, float volume);
 void emu_sound_stop(int voice);
 int emu_sound_playing(int voice);
+// emu_sound_play from `start` seconds into the sound at `rate` times its speed (0.25..4; the pitch changes with
+// it); 0 when start is past its end. emu_sound_set_volume changes a playing voice's volume; emu_sound_length:
+// the sound's length in seconds.
+int emu_sound_play_ex(int sound, float volume, float start, float rate);
+void emu_sound_set_volume(int voice, float volume);
+float emu_sound_length(int sound);
 
 #ifdef __cplusplus
 }

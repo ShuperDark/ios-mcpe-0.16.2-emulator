@@ -2,6 +2,7 @@
 // and PCM audio output (waveOut).
 #include "hle.h"
 #include "remote.h"
+#include "window.h"
 #include "vmem.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -148,7 +149,7 @@ HLE_FUNC(emu_audio_open, int, (int rate, int channels)) {
 }
 
 // ===================================================================== sounds of mods
-// emu_sound_load decodes an MP3 / Ogg Vorbis file once; emu_sound_play mixes it into the
+// emu_sound_load decodes an MP3 / Ogg Vorbis / WAV file once; emu_sound_play mixes it into the
 // game's audio output (emu_audio_write), so it also reaches a connected phone.
 bool decode_audio(const uint8_t* data, size_t len, std::vector<int16_t>& out, int& channels, int& rate);
 namespace {
@@ -161,6 +162,7 @@ struct ModVoice {
     std::shared_ptr<ModSound> sound;
     double pos = 0;  // in source frames
     float volume = 1;
+    float rate = 1;  // playback speed (the pitch changes with it)
 };
 std::mutex g_slock;
 std::map<int, std::shared_ptr<ModSound>> g_sounds;
@@ -174,7 +176,7 @@ bool mix_mod_sounds(int16_t* buf, int frames, int rate) {
     for (auto& v : g_voices) {
         const auto& pcm = v.sound->pcm;
         size_t n = pcm.size() / 2;
-        double step = (double)v.sound->rate / rate;
+        double step = (double)v.sound->rate / rate * v.rate;
         for (int f = 0; f < frames; f++) {
             size_t i = (size_t)v.pos;
             if (i >= n) break;
@@ -196,7 +198,7 @@ HLE_FUNC(emu_sound_load, int, (const void* data, size_t len)) {
     std::vector<int16_t> pcm;
     int ch = 0, rate = 0;
     if (!data || !len || !decode_audio((const uint8_t*)data, len, pcm, ch, rate) || rate <= 0) {
-        LOGW("sound: cannot decode a sound of %zu bytes (MP3 / Ogg Vorbis only)", len);
+        LOGW("sound: cannot decode a sound of %zu bytes (MP3 / Ogg Vorbis / WAV only)", len);
         return 0;
     }
     auto s = std::make_shared<ModSound>();
@@ -225,6 +227,29 @@ HLE_FUNC(emu_sound_play, int, (int sound, float volume)) {
     v.volume = volume < 0 ? 0 : volume > 4 ? 4 : volume;
     g_voices.push_back(v);
     return v.id;
+}
+// emu_sound_play from `start` seconds into the sound, at `rate` times its speed (0.25 .. 4)
+HLE_FUNC(emu_sound_play_ex, int, (int sound, float volume, float start, float rate)) {
+    std::lock_guard lk(g_slock);
+    auto it = g_sounds.find(sound);
+    if (it == g_sounds.end()) return 0;
+    ModVoice v{g_next_voice++, it->second};
+    v.volume = volume < 0 ? 0 : volume > 4 ? 4 : volume;
+    v.rate = rate < 0.25f ? 0.25f : rate > 4 ? 4 : rate;
+    v.pos = start > 0 ? (double)start * it->second->rate : 0;
+    if ((size_t)v.pos >= it->second->pcm.size() / 2) return 0;
+    g_voices.push_back(v);
+    return v.id;
+}
+HLE_FUNC(emu_sound_set_volume, void, (int voice, float volume)) {
+    std::lock_guard lk(g_slock);
+    for (auto& v : g_voices)
+        if (v.id == voice) v.volume = volume < 0 ? 0 : volume > 4 ? 4 : volume;
+}
+HLE_FUNC(emu_sound_length, float, (int sound)) {  // seconds (0: no such sound)
+    std::lock_guard lk(g_slock);
+    auto it = g_sounds.find(sound);
+    return it == g_sounds.end() ? 0.0f : (float)(it->second->pcm.size() / 2) / it->second->rate;
 }
 HLE_FUNC(emu_sound_stop, void, (int voice)) {
     std::lock_guard lk(g_slock);
@@ -286,8 +311,32 @@ HLE_FUNC(emu_pick_image_begin, void, ()) { remote::pick_image_begin(); }
 HLE_FUNC(emu_pick_media_begin, void, ()) { remote::pick_image_begin(remote::kPickMedia); }
 // for mods: an MMD model (a ZIP archive of its folder, or a lone .pmx / .pmd from a phone)
 HLE_FUNC(emu_pick_model_begin, void, ()) { remote::pick_image_begin(remote::kPickModel); }
-// for mods: a sound file (.mp3 / .ogg)
+// for mods: a sound file (.mp3 / .ogg / .wav)
 HLE_FUNC(emu_pick_sound_begin, void, ()) { remote::pick_image_begin(remote::kPickSound); }
+// for mods: one or more sound files (.mp3 / .ogg / .wav), always as a ZIP archive of them (stored, UTF-8 names)
+HLE_FUNC(emu_pick_sounds_begin, void, ()) { remote::pick_image_begin(remote::kPickSounds); }
 HLE_FUNC(emu_pick_image_cancel, void, ()) { remote::pick_image_cancel(); }
 HLE_FUNC(emu_pick_image_poll, int, (size_t* len)) { return remote::pick_image_poll(len); }
 HLE_FUNC(emu_pick_image_take, void, (void* out)) { remote::pick_image_take(out); }
+// for mods: an MMD motion (.vmd)
+HLE_FUNC(emu_pick_motion_begin, void, ()) { remote::pick_image_begin(remote::kPickMotion); }
+// for mods: the picked file's name (UTF-8, no folder) into out (n bytes with the 0); returns its length
+HLE_FUNC(emu_pick_name, int, (char* out, size_t n)) {
+    std::string name = remote::pick_image_name();
+    if (out && n) {
+        size_t k = name.size() < n - 1 ? name.size() : n - 1;
+        while (k > 0 && k < name.size() && ((unsigned char)name[k] & 0xC0) == 0x80) k--;  // (whole UTF-8 characters)
+        memcpy(out, name.data(), k);
+        out[k] = 0;
+    }
+    return (int)name.size();
+}
+// for mods: a button on the connected phone's screen (left edge); mode 0 hidden, 1 shown, 2 transparent
+HLE_FUNC(emu_overlay_button, void, (int mode, const char* label)) { remote::set_overlay_button(mode, label ? label : ""); }
+HLE_FUNC(emu_overlay_taps, int, ()) { return remote::overlay_taps(); }
+// for mods: a key held down (Windows virtual-key code) while the window is in front and no text is typed
+HLE_FUNC(emu_key_down, int, (int vk)) {
+    HWND w = (HWND)window::native_handle();
+    if (!w || GetForegroundWindow() != w || window::text_input_active()) return 0;
+    return (GetAsyncKeyState(vk) & 0x8000) ? 1 : 0;
+}

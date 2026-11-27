@@ -41,7 +41,18 @@ add_executable(CMakeTarget
     hle_mod.cpp
     remote.cpp
     sound_codecs.cpp
+    shaderpack.cpp
+    vopts.cpp
+    zipfile.cpp
+    # zlib's inflate (shader pack .zip files)
+    ${CMAKE_SOURCE_DIR}/external/zlib/adler32.c
+    ${CMAKE_SOURCE_DIR}/external/zlib/crc32.c
+    ${CMAKE_SOURCE_DIR}/external/zlib/inflate.c
+    ${CMAKE_SOURCE_DIR}/external/zlib/inftrees.c
+    ${CMAKE_SOURCE_DIR}/external/zlib/inffast.c
+    ${CMAKE_SOURCE_DIR}/external/zlib/zutil.c
 )
+target_include_directories(CMakeTarget PRIVATE ${CMAKE_SOURCE_DIR}/external/zlib)
 
 set_target_properties(CMakeTarget PROPERTIES OUTPUT_NAME "iOSMCPE-Emulator")
 target_compile_features(CMakeTarget PRIVATE cxx_std_20)
@@ -64,6 +75,7 @@ add_custom_target(copy_guest_libs ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_SOURCE_DIR}/out/guest/libc++.dylib ${CMAKE_SOURCE_DIR}/out/guest/libobjc.dylib
             ${CMAKE_SOURCE_DIR}/out/guest/libz.dylib ${CMAKE_SOURCE_DIR}/out/guest/libdispatch.dylib
             ${CMAKE_SOURCE_DIR}/out/guest/Foundation.dylib ${CMAKE_SOURCE_DIR}/out/guest/UIKit.dylib
+            ${CMAKE_SOURCE_DIR}/out/guest/EmuShaders.dylib
             "$<TARGET_FILE_DIR:CMakeTarget>/guest"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/remote.html" "$<TARGET_FILE_DIR:CMakeTarget>"
     COMMENT "Copying guest runtime libraries and remote.html")

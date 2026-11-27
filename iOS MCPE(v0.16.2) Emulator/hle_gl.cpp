@@ -3,6 +3,8 @@
 // UIKit/EAGL implementation (window, events, presentation).
 #include "hle.h"
 #include "controls.h"
+#include "shaderpack.h"
+#include "vopts.h"
 #include "window.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -10,6 +12,8 @@
 #include <windows.h>
 #include <GL/gl.h>
 
+#include <algorithm>
+#include <cmath>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -81,7 +85,7 @@ GLFN(void, glActiveTexture, (GLenum a), (a))
 GLFN(void, glAttachShader, (GLuint a, GLuint b), (a, b))
 GLFN(void, glBindAttribLocation, (GLuint a, GLuint b, const GLchar* c), (a, b, c))
 GLFN(void, glBindBuffer, (GLenum a, GLuint b), (a, b))
-GLFN(void, glBindFramebuffer, (GLenum a, GLuint b), (a, b))
+GLPTR(void, glBindFramebuffer, (GLenum a, GLuint b))
 GLFN(void, glBindRenderbuffer, (GLenum a, GLuint b), (a, b))
 GLFN(void, glBindTexture, (GLenum a, GLuint b), (a, b))
 GLFN(void, glBindVertexArray, (GLuint a), (a))
@@ -91,10 +95,10 @@ GLFN(void, glBlendEquationSeparate, (GLenum a, GLenum b), (a, b))
 GLFN(void, glBlendFunc, (GLenum a, GLenum b), (a, b))
 GLFN(void, glBlendFuncSeparate, (GLenum a, GLenum b, GLenum c, GLenum d), (a, b, c, d))
 GLFN(void, glBlitFramebuffer, (GLint a, GLint b, GLint c, GLint d, GLint e, GLint f, GLint g, GLint h, GLbitfield i, GLenum j), (a, b, c, d, e, f, g, h, i, j))
-GLFN(void, glBufferData, (GLenum a, GLsizeiptr b, const void* c, GLenum d), (a, b, c, d))
-GLFN(void, glBufferSubData, (GLenum a, GLintptr b, GLsizeiptr c, const void* d), (a, b, c, d))
+GLPTR(void, glBufferData, (GLenum a, GLsizeiptr b, const void* c, GLenum d))
+GLPTR(void, glBufferSubData, (GLenum a, GLintptr b, GLsizeiptr c, const void* d))
 GLFN(GLenum, glCheckFramebufferStatus, (GLenum a), (a))
-GLFN(void, glClear, (GLbitfield a), (a))
+GLPTR(void, glClear, (GLbitfield a))
 GLFN(void, glClearColor, (float a, float b, float c, float d), (a, b, c, d))
 GLFN(void, glClearDepthf, (float a), (a))
 GLFN(void, glClearStencil, (GLint a), (a))
@@ -106,9 +110,9 @@ GLFN(void, glCopyTexSubImage2D, (GLenum a, GLint b, GLint c, GLint d, GLint e, G
 GLFN(GLuint, glCreateProgram, (), ())
 GLFN(GLuint, glCreateShader, (GLenum a), (a))
 GLFN(void, glCullFace, (GLenum a), (a))
-GLFN(void, glDeleteBuffers, (GLsizei a, const GLuint* b), (a, b))
+GLPTR(void, glDeleteBuffers, (GLsizei a, const GLuint* b))
 GLFN(void, glDeleteFramebuffers, (GLsizei a, const GLuint* b), (a, b))
-GLFN(void, glDeleteProgram, (GLuint a), (a))
+GLPTR(void, glDeleteProgram, (GLuint a))
 GLFN(void, glDeleteRenderbuffers, (GLsizei a, const GLuint* b), (a, b))
 GLFN(void, glDeleteShader, (GLuint a), (a))
 GLFN(void, glDeleteTextures, (GLsizei a, const GLuint* b), (a, b))
@@ -119,16 +123,16 @@ GLFN(void, glDepthRangef, (float a, float b), (a, b))
 GLFN(void, glDetachShader, (GLuint a, GLuint b), (a, b))
 GLFN(void, glDisable, (GLenum a), (a))
 GLFN(void, glDisableVertexAttribArray, (GLuint a), (a))
-GLFN(void, glDrawArrays, (GLenum a, GLint b, GLsizei c), (a, b, c))
+GLPTR(void, glDrawArrays, (GLenum a, GLint b, GLsizei c))
 GLFN(void, glDrawArraysInstanced, (GLenum a, GLint b, GLsizei c, GLsizei d), (a, b, c, d))
 GLFN(void, glDrawBuffers, (GLsizei a, const GLenum* b), (a, b))
-GLFN(void, glDrawElements, (GLenum a, GLsizei b, GLenum c, const void* d), (a, b, c, d))
+GLPTR(void, glDrawElements, (GLenum a, GLsizei b, GLenum c, const void* d))
 GLFN(void, glDrawElementsInstanced, (GLenum a, GLsizei b, GLenum c, const void* d, GLsizei e), (a, b, c, d, e))
 GLFN(void, glEnable, (GLenum a), (a))
 GLFN(void, glEnableVertexAttribArray, (GLuint a), (a))
 GLFN(void, glFinish, (), ())
 GLFN(void, glFlush, (), ())
-GLFN(void, glFramebufferRenderbuffer, (GLenum a, GLenum b, GLenum c, GLuint d), (a, b, c, d))
+GLPTR(void, glFramebufferRenderbuffer, (GLenum a, GLenum b, GLenum c, GLuint d))
 GLFN(void, glFramebufferTexture2D, (GLenum a, GLenum b, GLenum c, GLuint d, GLint e), (a, b, c, d, e))
 GLFN(void, glFrontFace, (GLenum a), (a))
 GLFN(void, glGenBuffers, (GLsizei a, GLuint* b), (a, b))
@@ -138,7 +142,7 @@ GLFN(void, glGenRenderbuffers, (GLsizei a, GLuint* b), (a, b))
 GLFN(void, glGenTextures, (GLsizei a, GLuint* b), (a, b))
 GLFN(void, glGenVertexArrays, (GLsizei a, GLuint* b), (a, b))
 GLFN(void, glGetActiveAttrib, (GLuint a, GLuint b, GLsizei c, GLsizei* d, GLint* e, GLenum* f, GLchar* g), (a, b, c, d, e, f, g))
-GLFN(void, glGetActiveUniform, (GLuint a, GLuint b, GLsizei c, GLsizei* d, GLint* e, GLenum* f, GLchar* g), (a, b, c, d, e, f, g))
+GLPTR(void, glGetActiveUniform, (GLuint, GLuint, GLsizei, GLsizei*, GLint*, GLenum*, GLchar*))
 GLFN(void, glGetAttachedShaders, (GLuint a, GLsizei b, GLsizei* c, GLuint* d), (a, b, c, d))
 GLFN(GLint, glGetAttribLocation, (GLuint a, const GLchar* b), (a, b))
 GLFN(void, glGetBooleanv, (GLenum a, GLboolean* b), (a, b))
@@ -147,7 +151,7 @@ GLFN(GLenum, glGetError, (), ())
 GLFN(void, glGetFloatv, (GLenum a, float* b), (a, b))
 GLFN(void, glGetFramebufferAttachmentParameteriv, (GLenum a, GLenum b, GLenum c, GLint* d), (a, b, c, d))
 GLFN(void, glGetProgramInfoLog, (GLuint a, GLsizei b, GLsizei* c, GLchar* d), (a, b, c, d))
-GLFN(void, glGetProgramiv, (GLuint a, GLenum b, GLint* c), (a, b, c))
+GLPTR(void, glGetProgramiv, (GLuint, GLenum, GLint*))
 GLFN(void, glGetRenderbufferParameteriv, (GLenum a, GLenum b, GLint* c), (a, b, c))
 GLFN(void, glGetShaderInfoLog, (GLuint a, GLsizei b, GLsizei* c, GLchar* d), (a, b, c, d))
 GLFN(void, glGetShaderiv, (GLuint a, GLenum b, GLint* c), (a, b, c))
@@ -169,7 +173,7 @@ GLFN(GLboolean, glIsShader, (GLuint a), (a))
 GLFN(GLboolean, glIsTexture, (GLuint a), (a))
 GLFN(GLboolean, glIsVertexArray, (GLuint a), (a))
 GLFN(void, glLineWidth, (float a), (a))
-GLFN(void, glLinkProgram, (GLuint a), (a))
+GLPTR(void, glLinkProgram, (GLuint a))
 GLFN(void, glPixelStorei, (GLenum a, GLint b), (a, b))
 GLFN(void, glPolygonOffset, (float a, float b), (a, b))
 GLFN(void, glReadBuffer, (GLenum a), (a))
@@ -209,7 +213,7 @@ GLFN(void, glUniform4iv, (GLint a, GLsizei b, const GLint* c), (a, b, c))
 GLFN(void, glUniformMatrix2fv, (GLint a, GLsizei b, GLboolean c, const float* d), (a, b, c, d))
 GLFN(void, glUniformMatrix3fv, (GLint a, GLsizei b, GLboolean c, const float* d), (a, b, c, d))
 GLFN(void, glUniformMatrix4fv, (GLint a, GLsizei b, GLboolean c, const float* d), (a, b, c, d))
-GLFN(void, glUseProgram, (GLuint a), (a))
+GLPTR(void, glUseProgram, (GLuint a))
 GLFN(void, glValidateProgram, (GLuint a), (a))
 GLFN(void, glVertexAttrib1f, (GLuint a, float b), (a, b))
 GLFN(void, glVertexAttrib2f, (GLuint a, float b, float c), (a, b, c))
@@ -218,9 +222,14 @@ GLFN(void, glVertexAttrib4f, (GLuint a, float b, float c, float d, float e), (a,
 GLFN(void, glVertexAttrib4fv, (GLuint a, const float* b), (a, b))
 GLFN(void, glVertexAttribDivisor, (GLuint a, GLuint b), (a, b))
 GLFN(void, glVertexAttribPointer, (GLuint a, GLint b, GLenum c, GLboolean d, GLsizei e, const void* f), (a, b, c, d, e, f))
-GLFN(void, glViewport, (GLint a, GLint b, GLsizei c, GLsizei d), (a, b, c, d))
+GLPTR(void, glViewport, (GLint, GLint, GLsizei, GLsizei))
+HLE_FUNC(glViewport, void, (GLint x, GLint y, GLsizei w, GLsizei h)) {
+    gl_trace("glViewport");
+    if (shaderpack::on_viewport(x, y, w, h)) return;  // (scaled to the shader pack's G-buffers)
+    if (p_glViewport) p_glViewport(x, y, w, h);
+}
 GLFN(void*, glMapBufferRange, (GLenum a, GLintptr b, GLsizeiptr c, GLbitfield d), (a, b, c, d))
-GLFN(GLboolean, glUnmapBuffer, (GLenum a), (a))
+GLPTR(GLboolean, glUnmapBuffer, (GLenum a))
 GLFN(void, glFlushMappedBufferRange, (GLenum a, GLintptr b, GLsizeiptr c), (a, b, c))
 GLFN(void, glInvalidateFramebuffer, (GLenum a, GLsizei b, const GLenum* c), (a, b, c))
 GLFN(void, glTexImage3D, (GLenum a, GLint b, GLint c, GLsizei d, GLsizei e, GLsizei f, GLint g, GLenum h, GLenum i, const void* j), (a, b, c, d, e, f, g, h, i, j))
@@ -251,6 +260,176 @@ GLPTR(const GLubyte*, glGetString, (GLenum))
 GLPTR(const GLubyte*, glGetStringi, (GLenum, GLuint))
 GLPTR(void, glGetIntegerv, (GLenum, GLint*))
 GLPTR(void*, glMapBuffer, (GLenum, GLenum))
+
+// ---- shader packs (shaderpack.cpp) see the game's draws ----
+HLE_FUNC(glUseProgram, void, (GLuint p)) {
+    gl_trace("glUseProgram");
+    shaderpack::on_use_program(p);
+    if (p_glUseProgram) p_glUseProgram(p);
+}
+HLE_FUNC(glBindFramebuffer, void, (GLenum target, GLuint fb)) {
+    gl_trace("glBindFramebuffer");
+    if (p_glBindFramebuffer) p_glBindFramebuffer(target, shaderpack::on_bind_framebuffer(target, fb));
+}
+HLE_FUNC(glFramebufferRenderbuffer, void, (GLenum target, GLenum att, GLenum rbt, GLuint rb)) {
+    gl_trace("glFramebufferRenderbuffer");
+    if (p_glFramebufferRenderbuffer) p_glFramebufferRenderbuffer(target, att, rbt, rb);
+    shaderpack::on_framebuffer_renderbuffer(att, rb);
+}
+HLE_FUNC(glClear, void, (GLbitfield mask)) {
+    gl_trace("glClear");
+    if (shaderpack::on_clear(mask)) return;
+    if (p_glClear) p_glClear(mask);
+}
+HLE_FUNC(glDrawArrays, void, (GLenum mode, GLint first, GLsizei count)) {
+    gl_trace("glDrawArrays");
+    if (shaderpack::on_draw(mode, first, count, 0, nullptr, false)) return;
+    if (p_glDrawArrays) p_glDrawArrays(mode, first, count);
+}
+HLE_FUNC(glDrawElements, void, (GLenum mode, GLsizei count, GLenum type, const void* indices)) {
+    gl_trace("glDrawElements");
+    if (shaderpack::on_draw(mode, 0, count, type, indices, true)) return;
+    if (p_glDrawElements) p_glDrawElements(mode, count, type, indices);
+}
+HLE_FUNC(glBufferData, void, (GLenum target, GLsizeiptr size, const void* data, GLenum usage)) {
+    gl_trace("glBufferData");
+    if (p_glBufferData) p_glBufferData(target, size, data, usage);
+    shaderpack::on_buffer_changed(target);
+}
+HLE_FUNC(glBufferSubData, void, (GLenum target, GLintptr off, GLsizeiptr size, const void* data)) {
+    gl_trace("glBufferSubData");
+    if (p_glBufferSubData) p_glBufferSubData(target, off, size, data);
+    shaderpack::on_buffer_changed(target);
+}
+HLE_FUNC(glUnmapBuffer, GLboolean, (GLenum target)) {
+    gl_trace("glUnmapBuffer");
+    GLboolean r = p_glUnmapBuffer ? p_glUnmapBuffer(target) : 0;
+    shaderpack::on_buffer_changed(target);
+    return r;
+}
+HLE_FUNC(glDeleteBuffers, void, (GLsizei n, const GLuint* ids)) {
+    gl_trace("glDeleteBuffers");
+    if (n > 0 && ids) shaderpack::on_delete_buffers(n, ids);
+    if (p_glDeleteBuffers) p_glDeleteBuffers(n, ids);
+}
+HLE_FUNC(glDeleteProgram, void, (GLuint p)) {
+    gl_trace("glDeleteProgram");
+    shaderpack::on_delete_program(p);
+    if (p_glDeleteProgram) p_glDeleteProgram(p);
+}
+namespace {
+std::string shader_source_of(GLuint shader);
+// the uniform added to the game's terrain shader (EMU_HAND_LIGHT, see glShaderSource): hidden from the game, which
+// reads the active uniforms of its programs and knows only its own (program -> its index)
+std::unordered_map<GLuint, GLuint> g_hidden_uniform;
+}  // namespace
+HLE_FUNC(glLinkProgram, void, (GLuint p)) {
+    gl_trace("glLinkProgram");
+    if (!p_glLinkProgram) return;
+    p_glLinkProgram(p);
+    g_hidden_uniform.erase(p);
+    GLint ok = 0;
+    p_glGetProgramiv(p, 0x8B82, &ok);  // GL_LINK_STATUS
+    if (!ok) return;
+    GLuint sh[8];
+    GLsizei n = 0;
+    p_glGetAttachedShaders(p, 8, &n, sh);
+    std::string vs, fs;
+    for (GLsizei i = 0; i < n; i++) {
+        GLint type = 0;
+        p_glGetShaderiv(sh[i], 0x8B4F, &type);  // GL_SHADER_TYPE
+        (type == 0x8B31 ? vs : fs) = shader_source_of(sh[i]);
+    }
+    if (vs.find("EMU_HAND_LIGHT") != std::string::npos) {
+        GLint count = 0;
+        p_glGetProgramiv(p, 0x8B86, &count);  // GL_ACTIVE_UNIFORMS
+        for (GLint i = 0; i < count; i++) {
+            char name[64] = {};
+            GLsizei len = 0;
+            GLint size = 0;
+            GLenum type = 0;
+            p_glGetActiveUniform(p, (GLuint)i, sizeof name, &len, &size, &type, name);
+            if (!strcmp(name, "EMU_HAND_LIGHT")) g_hidden_uniform[p] = (GLuint)i;
+        }
+    }
+    shaderpack::on_link(p, vs, fs);
+}
+HLE_FUNC(glGetProgramiv, void, (GLuint p, GLenum pname, GLint* out)) {
+    gl_trace("glGetProgramiv");
+    if (!p_glGetProgramiv) return;
+    p_glGetProgramiv(p, pname, out);
+    if (pname == 0x8B86 && out && *out > 0 && g_hidden_uniform.count(p)) (*out)--;  // GL_ACTIVE_UNIFORMS
+}
+HLE_FUNC(glGetActiveUniform, void, (GLuint p, GLuint index, GLsizei bufsize, GLsizei* len, GLint* size, GLenum* type, GLchar* name)) {
+    gl_trace("glGetActiveUniform");
+    if (!p_glGetActiveUniform) return;
+    auto it = g_hidden_uniform.find(p);
+    if (it != g_hidden_uniform.end() && index >= it->second) index++;
+    p_glGetActiveUniform(p, index, bufsize, len, size, type, name);
+}
+
+// ---- shader packs: the list for the settings screen (guest/EmuShaders) ----
+HLE_FUNC(emu_shaders_count, int, ()) { return shaderpack::count(); }
+HLE_FUNC(emu_shaders_name, int, (int i, char* out, u64 n)) {
+    std::string s = shaderpack::name(i);
+    if (out && n) {
+        size_t k = std::min<size_t>(s.size(), n - 1);
+        while (k > 0 && k < s.size() && (s[k] & 0xC0) == 0x80) k--;  // a whole character
+        memcpy(out, s.data(), k);
+        out[k] = 0;
+    }
+    return (int)s.size();
+}
+HLE_FUNC(emu_shaders_selected, int, ()) { return shaderpack::selected(); }
+HLE_FUNC(emu_shaders_select, void, (int i)) { shaderpack::select(i); }
+
+// ---- the video settings (vopts.cpp) and the pack's "Shader Options" (guest/EmuShaders) ----
+namespace {
+int copy_out(const std::string& s, char* out, u64 n) {
+    if (out && n) {
+        size_t k = std::min<size_t>(s.size(), n - 1);
+        while (k > 0 && k < s.size() && (s[k] & 0xC0) == 0x80) k--;
+        memcpy(out, s.data(), k);
+        out[k] = 0;
+    }
+    return (int)s.size();
+}
+}  // namespace
+HLE_FUNC(emu_opt_get, int, (const char* key)) {
+    if (key && !strcmp(key, "ofFullscreen")) return window::is_fullscreen() ? 1 : 0;
+    return vopts::get(key);
+}
+HLE_FUNC(emu_opt_count, int, (const char* key)) { return vopts::count(key); }
+HLE_FUNC(emu_opt_generation, int, ()) { return (int)vopts::generation(); }
+HLE_FUNC(emu_opt_set, void, (const char* key, int v)) {
+    if (key && !strcmp(key, "ofFullscreen")) window::fullscreen(v != 0);
+    vopts::set(key, v);
+}
+HLE_FUNC(emu_opt_reset, void, ()) {
+    vopts::reset_all();
+    window::fullscreen(false);
+}
+HLE_FUNC(emu_opt_language, int, (char* out, u64 n)) { return copy_out(vopts::language(), out, n); }
+HLE_FUNC(emu_opt_set_language, void, (const char* code)) {
+    if (code) vopts::set_language(code);
+}
+HLE_FUNC(emu_sho_begin, int, ()) { return shaderpack::options_begin() ? 1 : 0; }
+HLE_FUNC(emu_sho_open, int, (const char* screen)) { return shaderpack::options_open(screen ? screen : ""); }
+HLE_FUNC(emu_sho_title, int, (char* out, u64 n)) { return copy_out(shaderpack::options_title(), out, n); }
+HLE_FUNC(emu_sho_entry, int, (int i, char* out, u64 n)) {
+    std::string s;
+    int k = shaderpack::options_entry(i, s);
+    copy_out(s, out, n);
+    return k;
+}
+HLE_FUNC(emu_sho_click, int, (int i, char* out, u64 n)) {
+    std::string s;
+    int k = shaderpack::options_click(i, s);
+    copy_out(s, out, n);
+    return k;
+}
+HLE_FUNC(emu_sho_reset, void, ()) { shaderpack::options_reset(); }
+HLE_FUNC(emu_sho_close, void, ()) { shaderpack::options_close(); }
 
 // ---- OES / EXT / APPLE aliases ----
 HLE_ALIAS("_glBindRenderbufferOES", hle_impl_glBindRenderbuffer);
@@ -375,6 +554,14 @@ std::string translate_glsl_es(const std::string& src) {
 }
 }  // namespace
 
+namespace {
+std::string shader_source_of(GLuint shader) {
+    std::lock_guard lk(g_shader_lock);
+    auto it = g_shader_src.find(shader);
+    return it == g_shader_src.end() ? std::string() : it->second;
+}
+}  // namespace
+
 HLE_FUNC(glShaderSource, void, (GLuint shader, GLsizei count, const GLchar* const* strings, const GLint* lengths)) {
     std::string src;
     for (GLsizei i = 0; i < count; i++) {
@@ -384,6 +571,16 @@ HLE_FUNC(glShaderSource, void, (GLuint shader, GLsizei count, const GLchar* cons
         else src.append(s);
     }
     if (src.find("#version") == std::string::npos) src = "#version 100\n" + src;
+    // Dynamic Lights (Settings > Video) without a shader pack: in the terrain's vertex shader, the block light near the
+    // camera raised to the held light source's (EMU_HAND_LIGHT, set by shaderpack.cpp) minus the distance
+    if (src.find("CHUNK_ORIGIN_AND_SCALE") != std::string::npos) {
+        size_t u = src.find("uniform vec4 FOG_COLOR;"), a = src.find("uv1 = TEXCOORD_1;");
+        if (u != std::string::npos && a != std::string::npos && a > u) {
+            src.insert(a + strlen("uv1 = TEXCOORD_1;"),
+                       "\n#ifndef AS_ENTITY_RENDERER\n    uv1.x = max(uv1.x, (clamp(EMU_HAND_LIGHT - length(worldPos.xyz), 0.0, 15.0) * 16.0 + 8.0) / 256.0 "
+                       "* step(0.5, EMU_HAND_LIGHT));\n#endif\n");
+            src.insert(u, "uniform float EMU_HAND_LIGHT;\n");        }
+    }
     {
         std::lock_guard lk(g_shader_lock);
         g_shader_src[shader] = src;
@@ -430,6 +627,7 @@ int g_drawable_w = 0, g_drawable_h = 0;
 HLE_FUNC(emu_window_create, int, (int w, int h)) {
     if (!window::create(w, h, "Minecraft PE 0.16.2 (iOS)")) return 0;
     load_gl();
+    shaderpack::gl_ready(window::gl_proc);
     g_gl_trace = getenv("EMU_GL_TRACE") != nullptr;
     return 1;
 }
@@ -441,6 +639,40 @@ bool in_world();
 void game_key(int key, bool down);
 void game_mouse(int action, int data, int x, int y, int dx, int dy);
 }
+// the camera's mouse movement (keeping the fractional part for the next one)
+float s_look_rx = 0, s_look_ry = 0;
+void send_look(float fx, float fy, int w, int h) {
+    s_look_rx += fx;
+    s_look_ry += fy;
+    int dx = (int)s_look_rx, dy = (int)s_look_ry;
+    s_look_rx -= dx;
+    s_look_ry -= dy;
+    dx = (std::max)(-32000, (std::min)(32000, dx));
+    dy = (std::max)(-32000, (std::min)(32000, dy));
+    if (dx || dy) patches::game_mouse(0, 0, w / 2, h / 2, dx, dy);
+}
+// OptiFine's zoom (C) turns on Java's smooth camera (cinematic camera): the camera follows the mouse with a lag. The
+// movement not done yet goes out a part each frame (about 0.2 s); letting C go drops it, as Java resets its filter
+float s_look_pend_x = 0, s_look_pend_y = 0;
+void smooth_look() {
+    static double last = 0;
+    double now = window::now();
+    double dt = (std::min)(0.1, now - last);
+    last = now;
+    if (!window::zoom_held() || !patches::game_input_ready()) {
+        s_look_pend_x = s_look_pend_y = 0;
+        return;
+    }
+    if (s_look_pend_x == 0 && s_look_pend_y == 0) return;
+    float k = (float)(1 - exp(-dt / 0.2));
+    float mx = s_look_pend_x * k, my = s_look_pend_y * k;
+    s_look_pend_x -= mx;
+    s_look_pend_y -= my;
+    int w = 0, h = 0;
+    window::size(&w, &h);
+    send_look(mx, my, w, h);
+}
+HLE_FUNC(emu_zoom_active, int, ()) { return window::zoom_held() ? 1 : 0; }
 // Runs on the guest main thread (the game's input thread), so it may feed the game's
 // keyboard/mouse queues directly; reentrant because growing them calls guest code.
 HLE_FUNC_R(emu_poll_events, int, (window::Event* out, int max)) {
@@ -454,6 +686,7 @@ HLE_FUNC_R(emu_poll_events, int, (window::Event* out, int max)) {
     if (max > 64) max = 64;
     window::Event in[64];
     int n = 0;
+    smooth_look();
     while (n < max && !carry.empty()) {
         in[n++] = carry.front();
         carry.pop_front();
@@ -468,17 +701,15 @@ HLE_FUNC_R(emu_poll_events, int, (window::Event* out, int max)) {
         switch (e.type) {
         case window::EvGameMouseMove:
             if (ready) {
-                // sensitivity from controls.ini; keep the fractional part for the next event
-                static float rx = 0, ry = 0;
+                // sensitivity from controls.ini; while zooming (C), smoothed (send_look)
                 float sens = controls::mouse_sensitivity();
-                rx += e.x * sens;
-                ry += e.y * sens * (controls::invert_mouse_y() ? -1.0f : 1.0f);
-                int dx = (int)rx, dy = (int)ry;
-                rx -= dx;
-                ry -= dy;
-                dx = (std::max)(-32000, (std::min)(32000, dx));
-                dy = (std::max)(-32000, (std::min)(32000, dy));
-                if (dx || dy) patches::game_mouse(0, 0, w / 2, h / 2, dx, dy);
+                float fx = e.x * sens, fy = e.y * sens * (controls::invert_mouse_y() ? -1.0f : 1.0f);
+                if (window::zoom_held()) {
+                    s_look_pend_x += fx;
+                    s_look_pend_y += fy;
+                } else {
+                    send_look(fx, fy, w, h);
+                }
             }
             continue;  // host-side only
         case window::EvGameMousePos:
@@ -538,7 +769,10 @@ HLE_FUNC(emu_frame_interval, double, ()) {
     // count frames (the sneak button's double tap must come within ~24 frames, which is
     // 0.4 s at 60 fps but only 0.15 s at 165 fps), and the phone is sent at most 60 fps anyway.
     if (window::phone_connected()) return 1.0 / 60.0;
-    int fps = controls::max_fps();
+    // Max Framerate (Settings > Video): VSync (the monitor's rate, or controls.ini's max_fps), fixed rates, Unlimited
+    static const int kRates[] = {-1, 30, 60, 75, 90, 120, 144, 165, 240, 0};
+    int choice = vopts::get("ofMaxFps");
+    int fps = choice > 0 && choice < 10 ? kRates[choice] : controls::max_fps();
     if (fps < 0) fps = window::refresh_rate();
     return fps > 0 ? 1.0 / fps : 0.0;
 }
@@ -555,6 +789,7 @@ HLE_FUNC(emu_gl_storage_from_drawable, int, (int w, int h)) {
     g_drawable_rb = (GLuint)rb;
     g_drawable_w = w;
     g_drawable_h = h;
+    shaderpack::set_drawable((GLuint)rb, w, h);
     LOGI("drawable storage: renderbuffer %d %dx%d", rb, w, h);
     return 1;
 }
@@ -564,6 +799,7 @@ HLE_FUNC(emu_gl_present, int, ()) {
     if (p_glGetIntegerv) p_glGetIntegerv(0x8CA7, &rb);
     GLuint target = g_drawable_rb ? g_drawable_rb : (GLuint)rb;
     if (!target) return 0;
+    shaderpack::before_present();
     window::present(target, g_drawable_w, g_drawable_h);
     return 1;
 }

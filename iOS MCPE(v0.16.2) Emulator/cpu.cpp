@@ -375,7 +375,16 @@ void run_key_destructors(GuestThread* t) {
 int alloc_key() {
     std::lock_guard lk(g_keys_lock);
     for (int k = GuestThread::kFirstUserKey; k < GuestThread::kTsdSlots; k++)
-        if (!g_key_used[k]) { g_key_used[k] = true; g_key_dtor[k] = 0; return k; }
+        if (!g_key_used[k]) {
+            g_key_used[k] = true;
+            g_key_dtor[k] = 0;
+            // a new key is NULL in every thread (POSIX): a deleted key's slot is used again, and its values are those of
+            // the old key (ThreadLocal<T> of an object made again, e.g. the nether's HellRandomLevelSource when a world
+            // is entered again, got the old object's freed per-thread data)
+            std::lock_guard tl(g_threads_lock);
+            for (GuestThread* t : g_threads) t->tsd[k] = 0;
+            return k;
+        }
     return -1;
 }
 void free_key(int k) {

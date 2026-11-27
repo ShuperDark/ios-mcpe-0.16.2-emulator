@@ -45,11 +45,14 @@ void present(u32 color_renderbuffer, int rb_w, int rb_h);
 void set_title(const char* t);
 void set_text_input(bool on);  // a text field is active (keys go to it, mouse is released)
 bool text_input_active();
+bool zoom_held();             // OptiFine's zoom: C held while the camera is controlled by the mouse
 void set_gameplay(bool on);    // the game's in-world input mapping is active (captures the mouse)
 double now();
 u64 frames_presented();
 int refresh_rate();  // of the monitor showing the window (Hz)
 void toggle_fullscreen();
+bool is_fullscreen();
+void fullscreen(bool on);  // (the game's thread)
 void* gl_proc(const char* name);
 int message_box(const char* title, const char* text, int buttons);
 

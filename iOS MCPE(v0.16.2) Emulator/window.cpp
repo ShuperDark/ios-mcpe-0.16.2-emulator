@@ -1,6 +1,7 @@
 #include "window.h"
 #include "controls.h"
 #include "remote.h"
+#include "vopts.h"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -590,7 +591,11 @@ void present(u32 rb, int rb_w, int rb_h) {
     {
         static double t0 = ts(), last = ts(), worst = 0;
         static int frames = 0;
-        static const bool show = getenv("EMU_SHOW_FPS") != nullptr;
+        static const bool show_env = getenv("EMU_SHOW_FPS") != nullptr;
+        static bool shown = false;
+        bool show = show_env || vopts::get("ofShowFps") == 1;  // (Settings > Video > Other... > Show FPS)
+        if (shown && !show) SetWindowTextW(g_hwnd, (g_title + g_title_suffix).c_str());
+        shown = show;
         double now = ts();
         static const bool log_long = getenv("EMU_PROFILE") != nullptr;
         if (log_long && now - last > 0.05) LOGI("long frame: %.0f ms", (now - last) * 1000);
@@ -629,6 +634,7 @@ void set_gameplay(bool on) {
 }
 
 bool text_input_active() { return g_text_input; }
+bool zoom_held() { return g_captured && g_focused && (GetAsyncKeyState('C') & 0x8000) != 0; }
 
 void set_title(const char* t) {
     g_title = widen(t);
@@ -671,6 +677,8 @@ int refresh_rate() {
     return hz;
 }
 void toggle_fullscreen() { set_fullscreen(!g_fullscreen); }
+bool is_fullscreen() { return g_fullscreen; }
+void fullscreen(bool on) { set_fullscreen(on); }
 
 int message_box(const char* title, const char* text, int buttons) {
     UINT type = buttons >= 2 ? MB_OKCANCEL : MB_OK;

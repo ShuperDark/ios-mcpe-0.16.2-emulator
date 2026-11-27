@@ -35,12 +35,19 @@
               border: 0; color: #fff; background: #3a7d2c; width: 100%; box-sizing: border-box; }
   #pick button { background: #555; }
   #pick input { display: none; }
+  /* a mod's button (emu_overlay_button): drawn as the game draws its buttons (its button texture, its bitmap font; see
+     drawOb), half transparent as the game's touch buttons, at the top left corner of the game */
+  #ob { position: absolute; left: 1%; top: 1.5%; display: none; z-index: 1; opacity: .6;
+        image-rendering: pixelated; touch-action: manipulation; -webkit-user-select: none; user-select: none; }
+  #ob.on { display: block; }
+  #ob.down { opacity: .85; }
+  #ob.clear { opacity: 0; }
   #snd { position: fixed; right: 8px; bottom: 8px; z-index: 2; font-size: 12px; color: #fff; background: rgba(0,0,0,.6);
          padding: 4px 8px; border-radius: 6px; pointer-events: none; }
 </style>
 </head>
 <body>
-<div id="stage"><canvas id="c" width="16" height="9"></canvas></div>
+<div id="stage"><canvas id="c" width="16" height="9"></canvas><canvas id="ob" width="1" height="1"></canvas></div>
 <div id="kb"><span>文字入力</span><input id="in" type="text" autocomplete="off" autocorrect="off" autocapitalize="off"
      spellcheck="false" enterkeyhint="send" placeholder="ここをタップして入力"></div>
 <div id="pick"><div><span id="picktext">スキンにする画像（64×64 または 64×32 の PNG）を選んでください。<br>
@@ -55,6 +62,7 @@ const stage = document.getElementById("stage"), cv = document.getElementById("c"
 const kb = document.getElementById("kb"), inp = document.getElementById("in"), msg = document.getElementById("msg");
 const pick = document.getElementById("pick"), pickfile = document.getElementById("pickfile"), snd = document.getElementById("snd");
 const skinPickText = document.getElementById("picktext").innerHTML;
+const ob = document.getElementById("ob");
 let ws = null, replaced = false, rotated = false, L = 1, S = 1, vw = 1, vh = 1;
 
 // ---- layout: the game is always landscape; in portrait the picture is turned 90 degrees
@@ -64,6 +72,7 @@ function layout() {
   L = Math.max(vw, vh); S = Math.min(vw, vh);
   stage.style.width = L + "px"; stage.style.height = S + "px";
   stage.style.transform = rotated ? `translate(${vw}px,0) rotate(90deg)` : "none";
+  drawOb();
   sendSize();
 }
 function sendSize() {
@@ -71,6 +80,97 @@ function sendSize() {
   send(`s ${Math.round(L * d)} ${Math.round(S * d)}`);
 }
 window.addEventListener("resize", layout);
+
+// ---- the mod's button, as the game draws a button: ButtonWithBorder (the game uses its top left 6x6 pixels, 2 pixel
+// borders), the label in the game's font (font/default8.png: ASCII, 8x8 cells; glyph_XX.png: the other characters,
+// 16x16 cells drawn at half size; each character as wide as its pixels), grey (white while pressed)
+let obLabel = "";
+const obTex = {}, fontPages = {};
+function obImage(src) {
+  if (obTex[src]) return obTex[src];
+  const img = obTex[src] = new Image();
+  img.onload = drawOb;
+  img.src = src;
+  return img;
+}
+function fontPage(p) {  // -1: default8
+  if (fontPages[p]) return fontPages[p];
+  const f = fontPages[p] = { img: new Image(), w: null };
+  f.img.onload = () => {
+    const c = document.createElement("canvas");
+    c.width = f.img.width; c.height = f.img.height;
+    const x = c.getContext("2d");
+    x.drawImage(f.img, 0, 0);
+    const d = x.getImageData(0, 0, c.width, c.height).data, cell = p < 0 ? c.width / 16 : c.width / 16;
+    f.cell = cell;
+    f.w = [];
+    for (let i = 0; i < 256; i++) {
+      const cx = (i % 16) * cell, cy = ((i / 16) | 0) * cell;
+      let l = cell, r = -1;
+      for (let xx = 0; xx < cell; xx++)
+        for (let yy = 0; yy < cell; yy++)
+          if (d[((cy + yy) * c.width + cx + xx) * 4 + 3] > 0) { l = Math.min(l, xx); r = Math.max(r, xx); break; }
+      f.w.push(r < 0 ? null : [l, r]);
+    }
+    drawOb();
+  };
+  f.img.src = p < 0 ? "/font/default8.png" : "/font/glyph_" + p.toString(16).toUpperCase().padStart(2, "0") + ".png";
+  return f;
+}
+// the characters' pieces: [page, source x, y, w, h, drawn width, advance]
+function layoutText(s) {
+  const out = [];
+  let ready = true;
+  for (const ch of s) {
+    const code = ch.codePointAt(0);
+    if (code === 32) { out.push(null, 4); continue; }
+    const p = code < 128 ? -1 : code >> 8;
+    if (p > 255) continue;
+    const f = fontPage(p);
+    if (!f.w) { ready = false; continue; }
+    const i = code & 255, g = f.w[i];
+    if (!g) { out.push(null, 4); continue; }
+    const cx = (i % 16) * f.cell + g[0], cy = ((i / 16) | 0) * f.cell, sw = g[1] - g[0] + 1;
+    if (p < 0) out.push([f.img, cx, cy, sw, 8, sw, 8], sw + 1);
+    else out.push([f.img, cx, cy, sw, 16, sw / 2, 8], Math.ceil(sw / 2) + 1);
+  }
+  return ready ? out : null;
+}
+function drawOb() {
+  const down = ob.classList.contains("down");
+  const tex = obImage(down ? "/gui/ButtonWithBorderPressed.png" : "/gui/ButtonWithBorder.png");
+  const parts = layoutText(obLabel);
+  if (!tex.complete || !tex.naturalWidth || !parts) return;
+  let tw = 0;
+  for (let i = 1; i < parts.length; i += 2) tw += parts[i];
+  tw = Math.max(0, tw - 1);
+  const W = tw + 12, H = 20, R = 4;  // (drawn at 4x the game's pixels, scaled to the screen below)
+  ob.width = W * R; ob.height = H * R;
+  const x = ob.getContext("2d");
+  x.imageSmoothingEnabled = false;
+  // nine-slice of the top left 6x6 pixels, borders 2
+  const sx = [0, 2, 4], sw = [2, 2, 2], dx = [0, 2, W - 2], dw = [2, W - 4, 2], dy = [0, 2, H - 2], dh = [2, H - 4, 2];
+  for (let a = 0; a < 3; a++)
+    for (let b = 0; b < 3; b++) x.drawImage(tex, sx[a], sx[b], sw[a], sw[b], dx[a] * R, dy[b] * R, dw[a] * R, dh[b] * R);
+  // the text: drawn, then coloured
+  const t = document.createElement("canvas");
+  t.width = Math.max(1, tw * R); t.height = 8 * R;
+  const tx = t.getContext("2d");
+  tx.imageSmoothingEnabled = false;
+  let px = 0;
+  for (let i = 0; i < parts.length; i += 2) {
+    const g = parts[i];
+    if (g) tx.drawImage(g[0], g[1], g[2], g[3], g[4], px * R, 0, g[5] * R, g[6] * R);
+    px += parts[i + 1];
+  }
+  tx.globalCompositeOperation = "source-in";
+  tx.fillStyle = down ? "#ffffff" : "#4c4c4c";
+  tx.fillRect(0, 0, t.width, t.height);
+  x.drawImage(t, 6 * R, (6 + (down ? 1 : 0)) * R);
+  // the size: the game's interface pixels (its hotbar slot, 20 of them, is about a tenth of the screen's height)
+  const k = S / 205;
+  ob.style.width = W * k + "px"; ob.style.height = H * k + "px";
+}
 window.addEventListener("orientationchange", () => setTimeout(layout, 300));
 
 function send(s) { if (ws && ws.readyState === 1) ws.send(s); }
@@ -102,6 +202,16 @@ function freeSlot() { for (let i = 0; i < 10; i++) if (![...slots.values()].incl
 function onTouch(e) {
   unlockAudio();
   if (e.target === inp || kb.contains(e.target) || pick.contains(e.target)) return;  // normal behaviour for these
+  if (e.target === ob) {  // the mod's button: tapped when the finger is lifted on it
+    e.preventDefault();
+    if (e.type === "touchstart") { ob.classList.add("down"); drawOb(); }
+    else if (e.type === "touchend" || e.type === "touchcancel") {
+      ob.classList.remove("down");
+      drawOb();
+      if (e.type === "touchend") send("ob");
+    }
+    return;
+  }
   e.preventDefault();
   for (const t of e.changedTouches) {
     if (e.type === "touchstart") {
@@ -178,12 +288,44 @@ function playPcm(buf) {
 document.addEventListener("touchend", unlockAudio, true);
 
 // ---- image picker (custom skin)
+// several sounds ("pick sounds"): packed into a ZIP archive (stored, UTF-8 names) as the PC does
+let pickMany = false;
+function crc32(u) {
+  let c, t = crc32.t;
+  if (!t) { t = crc32.t = new Uint32Array(256); for (let i = 0; i < 256; i++) { c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[i] = c >>> 0; } }
+  c = 0xFFFFFFFF;
+  for (let i = 0; i < u.length; i++) c = t[(c ^ u[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function zipFiles(files) {  // [{name, data: Uint8Array}] -> ArrayBuffer
+  const enc = new TextEncoder(), parts = [], cen = [];
+  let off = 0;
+  const h = (n, f) => { const b = new DataView(new ArrayBuffer(n)); f(b); return new Uint8Array(b.buffer); };
+  for (const f of files) {
+    const nm = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    parts.push(h(30, b => { b.setUint32(0, 0x04034b50, true); b.setUint16(4, 20, true); b.setUint16(6, 0x800, true);
+      b.setUint32(14, crc, true); b.setUint32(18, sz, true); b.setUint32(22, sz, true); b.setUint16(26, nm.length, true); }), nm, f.data);
+    cen.push(h(46, b => { b.setUint32(0, 0x02014b50, true); b.setUint16(4, 20, true); b.setUint16(6, 20, true); b.setUint16(8, 0x800, true);
+      b.setUint32(16, crc, true); b.setUint32(20, sz, true); b.setUint32(24, sz, true); b.setUint16(28, nm.length, true); b.setUint32(42, off, true); }), nm);
+    off += 30 + nm.length + sz;
+  }
+  const cenSize = cen.reduce((a, x) => a + x.length, 0);
+  const end = h(22, b => { b.setUint32(0, 0x06054b50, true); b.setUint16(8, files.length, true); b.setUint16(10, files.length, true);
+    b.setUint32(12, cenSize, true); b.setUint32(16, off, true); });
+  return new Blob([...parts, ...cen, end]).arrayBuffer();
+}
 pickfile.addEventListener("change", () => {
-  const f = pickfile.files && pickfile.files[0];
+  const list = pickfile.files ? Array.from(pickfile.files) : [];
   pickfile.value = "";
   pick.classList.remove("on");
-  if (!f) { send("pc"); return; }
-  f.arrayBuffer().then(b => { if (ws && ws.readyState === 1) ws.send(b); }).catch(() => send("pc"));
+  if (!list.length) { send("pc"); return; }
+  const f = list[0];
+  if (pickMany) {
+    Promise.all(list.map(x => x.arrayBuffer().then(b => ({ name: x.name, data: new Uint8Array(b) }))))
+      .then(zipFiles).then(b => { if (ws && ws.readyState === 1) { ws.send("pn " + f.name); ws.send(b); } }).catch(() => send("pc"));
+    return;
+  }
+  f.arrayBuffer().then(b => { if (ws && ws.readyState === 1) { ws.send("pn " + f.name); ws.send(b); } }).catch(() => send("pc"));
 });
 document.getElementById("pickcancel").addEventListener("click", () => { pick.classList.remove("on"); send("pc"); });
 
@@ -200,17 +342,33 @@ function connect() {
       return;
     }
     if (e.data === "pick cancel") { pick.classList.remove("on"); return; }
-    if (e.data === "pick" || e.data === "pick media" || e.data === "pick model" || e.data === "pick sound") {
-      const media = e.data === "pick media", model = e.data === "pick model", sound = e.data === "pick sound";
-      document.getElementById("picktext").innerHTML = sound
-        ? "音声ファイル（.mp3 / .ogg）を選んでください。"
+    if (e.data.startsWith("ob ")) {  // the mod's button: "ob <mode> <label>" (0 hidden, 1 shown, 2 transparent)
+      const sp = e.data.indexOf(" ", 3), mode = e.data.substring(3, sp < 0 ? undefined : sp);
+      obLabel = sp < 0 ? "" : e.data.substring(sp + 1);
+      drawOb();
+      ob.classList.toggle("on", mode !== "0");
+      ob.classList.toggle("clear", mode === "2");
+      return;
+    }
+    if (e.data === "pick" || e.data === "pick media" || e.data === "pick model" || e.data === "pick sound" || e.data === "pick motion" ||
+        e.data === "pick sounds") {
+      pickMany = e.data === "pick sounds";
+      pickfile.multiple = pickMany;
+      const media = e.data === "pick media", model = e.data === "pick model", sound = e.data === "pick sound" || pickMany;
+      const motion = e.data === "pick motion";
+      document.getElementById("picktext").innerHTML = motion
+        ? "MMD のモーション（.vmd）を「ファイル」から選んでください。"
+        : pickMany
+        ? "音声ファイル（.mp3 / .ogg / .wav）を選んでください。<br><small>複数選ぶと、鳴るたびにその中からランダムに選ばれます。</small>"
+        : sound
+        ? "音声ファイル（.mp3 / .ogg / .wav）を選んでください。"
         : model
         ? "MMD モデルを選んでください。<br><small>モデルのフォルダ（.pmx とテクスチャ）を圧縮した .zip を「ファイル」から選んでください。.pmx だけを選ぶとテクスチャなしになります。</small>"
         : media
         ? "写真・画像・GIF を選んでください。<br><small>GIF のアニメーションを使うときは「ファイル」から選んでください（写真アプリからは静止画になることがあります）。</small>"
         : skinPickText;
-      document.getElementById("pickbtn").textContent = model || sound ? "ファイルを選ぶ" : "画像を選ぶ";
-      pickfile.accept = model ? "" : sound ? "audio/*,.mp3,.ogg" : media ? "image/*" : "image/png,image/*";
+      document.getElementById("pickbtn").textContent = model || sound || motion ? "ファイルを選ぶ" : "画像を選ぶ";
+      pickfile.accept = model || motion ? "" : sound ? "audio/*,.mp3,.ogg,.wav" : media ? "image/*" : "image/png,image/*";
       pick.classList.add("on");
       return;
     }
@@ -223,6 +381,7 @@ function connect() {
     slots.clear(); busy = false; next = null;
     setKeyboard(false);
     pick.classList.remove("on");
+    ob.classList.remove("on");
     if (replaced) {  // another phone / tab took over: do not take it back automatically
       msg.textContent = "別の端末（またはタブ）が接続しました。ここをタップすると、この端末に切り替えます。";
       msg.onclick = () => { msg.onclick = null; replaced = false; msg.textContent = "接続しています…"; connect(); };

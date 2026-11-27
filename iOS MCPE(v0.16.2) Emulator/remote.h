@@ -30,10 +30,18 @@ bool audio(const s16* samples, int frames, int rate);
 // a .pmx / .pmd with every file of its folder (textures), packed by the emulator into a
 // ZIP archive (stored, UTF-8 names, the picked model first). A phone sends the file it
 // picked (a .zip, or a lone .pmx / .pmd without its textures).
-enum PickKind { kPickSkin = 0, kPickMedia = 1, kPickModel = 2, kPickSound = 3 };
+// kind 3 = a sound (.mp3 / .ogg / .wav), 4 = an MMD motion (.vmd), 5 = one or more sounds (a ZIP archive of them,
+// stored, UTF-8 names; a phone packs the files it picked the same way).
+enum PickKind { kPickSkin = 0, kPickMedia = 1, kPickModel = 2, kPickSound = 3, kPickMotion = 4, kPickSounds = 5 };
 void pick_image_begin(int kind = kPickSkin);
 int pick_image_poll(size_t* len);
 void pick_image_take(void* out);
 void pick_image_cancel();  // closes the picker that is still open (its answer is dropped)
+std::string pick_image_name();  // the name of the picked file (UTF-8, without its folder; may be empty)
+
+// A mod's button on the phone's screen, at its left edge, drawn with the game's button texture:
+// mode 0 hidden, 1 shown, 2 transparent (still tappable). overlay_taps: the taps since the last call.
+void set_overlay_button(int mode, const std::string& label);
+int overlay_taps();
 
 }  // namespace remote

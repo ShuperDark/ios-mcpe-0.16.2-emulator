@@ -10,6 +10,8 @@
 #include "controls.h"
 #include "profiler.h"
 #include "remote.h"
+#include "shaderpack.h"
+#include "vopts.h"
 #include "cpu.h"
 #include "hle.h"
 #include "macho.h"
@@ -255,6 +257,8 @@ int wmain(int argc, wchar_t** argv) {
     log_open_file(narrow((root / L"emulator.log").wstring()));
     LOGI("iOS MCPE 0.16.2 emulator starting; data dir %s", narrow(root.wstring()).c_str());
     controls::init((root / L"controls.ini").wstring());
+    vopts::init(root.wstring());       // <data>/optionsof.txt
+    shaderpack::init(root.wstring());  // <data>/shaders
     // 1 ms timer resolution: frame pacing and the guest's sleeps / timed waits would
     // otherwise be rounded up to the default 15.6 ms scheduler tick.
     timeBeginPeriod(1);
@@ -296,6 +300,7 @@ int wmain(int argc, wchar_t** argv) {
         {L"libdispatch.dylib", "/usr/lib/system/libdispatch.dylib"},
         {L"Foundation.dylib", "/System/Library/Frameworks/Foundation.framework/Foundation"},
         {L"UIKit.dylib", "/System/Library/Frameworks/UIKit.framework/UIKit"},
+        {L"EmuShaders.dylib", "@emu/EmuShaders.dylib"},  // the shader pack choice in the settings (guest/EmuShaders)
     };
     std::vector<std::shared_ptr<MachImage>> dylibs;
     gaddr next_base = 0x300000000ull;

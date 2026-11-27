@@ -109,6 +109,16 @@ def tree(sub, exts=(".c", ".m", ".cpp", ".mm", ".S", ".s"), extra=()):
     return out
 
 
+def emushaders_sources():
+    # C++ against the emulator's libc++ headers (the game's ABI), like the mods (mod-template)
+    flags = ["-nostdinc++", "-std=c++20", "-fno-exceptions", "-fno-rtti",
+             "-include", os.path.join(HERE, "libcxx", "config_site.h"),
+             "-I", os.path.join(ZLIB, "libcxx", "include"),
+             "-I", os.path.join(ZLIB, "libcxxabi", "include")]
+    d = os.path.join(HERE, "EmuShaders")
+    return [(os.path.join(d, f), flags) for f in sorted(os.listdir(d)) if f.endswith(".cpp")]
+
+
 def zlib_sources():
     zd = os.path.join(ROOT, "external", "zlib")
     names = ["adler32", "compress", "crc32", "deflate", "infback", "inffast", "inflate", "inftrees", "trees", "uncompr", "zutil",
@@ -124,8 +134,10 @@ LIBS = {
     "libdispatch": ("/usr/lib/system/libdispatch.dylib", lambda: tree("libdispatch", extra=["-fblocks"]), []),
     "Foundation": ("/System/Library/Frameworks/Foundation.framework/Foundation", lambda: tree("Foundation"), []),
     "UIKit": ("/System/Library/Frameworks/UIKit.framework/UIKit", lambda: tree("UIKit"), []),
+    # the shader pack choice in the settings screen (the packs are drawn by the emulator)
+    "EmuShaders": ("@emu/EmuShaders.dylib", emushaders_sources, []),
 }
-ORDER = ["libc++", "libobjc", "libz", "libdispatch", "Foundation", "UIKit"]
+ORDER = ["libc++", "libobjc", "libz", "libdispatch", "Foundation", "UIKit", "EmuShaders"]
 
 
 def run(cmd):
