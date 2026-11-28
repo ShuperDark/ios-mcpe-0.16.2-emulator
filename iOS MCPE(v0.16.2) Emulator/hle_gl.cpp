@@ -11,8 +11,11 @@
 #define NOMINMAX
 #include <windows.h>
 #include <GL/gl.h>
+#include <intrin.h>
+#include <psapi.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <deque>
 #include <mutex>
@@ -672,7 +675,87 @@ void smooth_look() {
     window::size(&w, &h);
     send_look(mx, my, w, h);
 }
-HLE_FUNC(emu_zoom_active, int, ()) { return window::zoom_held() ? 1 : 0; }
+// the touch controls' C button (guest/EmuShaders/debug_screen.cpp): zooms while held, as the PC's C
+std::atomic<bool> g_touch_zoom{false};
+HLE_FUNC(emu_zoom_active, int, ()) { return window::zoom_held() || g_touch_zoom ? 1 : 0; }
+HLE_FUNC(emu_touch_zoom, void, (int on)) { g_touch_zoom = on != 0; }
+
+// ---- Java's debug screen (F3; drawn by guest/EmuShaders/debug_screen.cpp) ----
+// F3 in the world (or the touch controls' F3 button) shows / hides it, as Java's showDebugInfo; it stays as it is
+// between worlds. The frame rate is the frames presented in the last second (Java's debugFPS).
+std::atomic<bool> g_debug_screen{false};
+std::atomic<int> g_fps{0};
+void count_frame() {
+    static double t0 = 0;
+    static int frames = 0;
+    double now = window::now();
+    frames++;
+    if (now - t0 >= 1.0) {
+        g_fps = t0 > 0 ? (int)(frames / (now - t0) + 0.5) : frames;
+        t0 = now;
+        frames = 0;
+    }
+}
+HLE_FUNC(emu_dbg_shown, int, ()) { return g_debug_screen ? 1 : 0; }
+HLE_FUNC(emu_dbg_toggle, void, ()) { g_debug_screen = !g_debug_screen; }
+HLE_FUNC(emu_dbg_fps, int, ()) { return g_fps; }
+HLE_FUNC(emu_dbg_screen, void, (int* w, int* h)) {  // the game's render size (pixels)
+    if (w) *w = g_drawable_w;
+    if (h) *h = g_drawable_h;
+}
+// the right column's lines (Java: the JVM, its memory, the CPU, the display and OpenGL), '\n' between them
+HLE_FUNC(emu_dbg_info, int, (char* out, u64 n)) {
+    static std::string cpu = [] {
+        int r[4] = {};
+        char brand[49] = {};
+        __cpuid(r, 0x80000000);
+        if ((unsigned)r[0] >= 0x80000004)
+            for (int i = 0; i < 3; i++) __cpuid(reinterpret_cast<int*>(brand + 16 * i), 0x80000002 + i);
+        std::string b = brand;
+        while (!b.empty() && b.back() == ' ') b.pop_back();
+        while (!b.empty() && b.front() == ' ') b.erase(0, 1);
+        char s[128];
+        snprintf(s, sizeof s, "CPU: %ux %s", (unsigned)GetActiveProcessorCount(ALL_PROCESSOR_GROUPS), b.c_str());
+        return std::string(s);
+    }();
+    static std::string gl[3];
+    if (gl[0].empty() && p_glGetString) {
+        const GLenum names[3] = {GL_VENDOR, GL_RENDERER, GL_VERSION};
+        for (int i = 0; i < 3; i++) {
+            const char* s = (const char*)p_glGetString(names[i]);
+            gl[i] = s ? s : "";
+        }
+    }
+    MEMORYSTATUSEX ms{sizeof ms};
+    GlobalMemoryStatusEx(&ms);
+    PROCESS_MEMORY_COUNTERS_EX pm{};
+    pm.cb = sizeof pm;
+    GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pm), sizeof pm);
+    const double mb = 1024.0 * 1024.0;
+    long long total = (long long)(ms.ullTotalPhys / mb), used = (long long)(pm.WorkingSetSize / mb),
+              allocated = (long long)(pm.PrivateUsage / mb);
+    if (total <= 0) total = 1;
+    char b[1024];
+    snprintf(b, sizeof b,
+             "Emulator: arm64 -> x86-64 64bit\n"
+             "Mem: % 2lld%% %03lld/%03lldMB\n"
+             "Allocated: % 2lld%% %03lldMB\n"
+             "\n"
+             "%s\n"
+             "\n"
+             "Display: %dx%d (%s)\n"
+             "%s\n"
+             "%s",
+             used * 100 / total, used, total, allocated * 100 / total, allocated, cpu.c_str(), g_drawable_w, g_drawable_h,
+             gl[0].c_str(), gl[1].c_str(), gl[2].c_str());
+    std::string s = b;
+    if (out && n) {
+        size_t k = (std::min<size_t>)(s.size(), n - 1);
+        memcpy(out, s.data(), k);
+        out[k] = 0;
+    }
+    return (int)s.size();
+}
 // Runs on the guest main thread (the game's input thread), so it may feed the game's
 // keyboard/mouse queues directly; reentrant because growing them calls guest code.
 HLE_FUNC_R(emu_poll_events, int, (window::Event* out, int max)) {
@@ -752,6 +835,11 @@ HLE_FUNC_R(emu_poll_events, int, (window::Event* out, int max)) {
             continue;
         case window::EvKeyDown:
         case window::EvKeyUp:
+            // F3 in the world: Java's debug screen (not a key of the game's)
+            if (e.id == 0x72 /* VK_F3 */ && ready && patches::in_world() && !window::text_input_active()) {
+                if (e.type == window::EvKeyDown && !(e.mods & 0x100)) g_debug_screen = !g_debug_screen;
+                continue;
+            }
             // keys go to the game unless a text field has them (Esc always closes the screen)
             if (keys_to_game && ready && !(e.mods & 0x100) && (!window::text_input_active() || e.id == 0x1b))
                 patches::game_key(e.id, e.type == window::EvKeyDown);
@@ -801,5 +889,6 @@ HLE_FUNC(emu_gl_present, int, ()) {
     if (!target) return 0;
     shaderpack::before_present();
     window::present(target, g_drawable_w, g_drawable_h);
+    count_frame();
     return 1;
 }

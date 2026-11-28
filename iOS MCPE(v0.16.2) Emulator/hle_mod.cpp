@@ -27,6 +27,14 @@ HLE_FUNC(emu_game_base, u64, ()) {
     return 0x100000000ull;
 }
 
+// the number of mods loaded (<data>/mods/*.dylib; the debug screen's "0.16.2/N mods")
+HLE_FUNC(emu_mod_count, int, ()) {
+    int n = 0;
+    for (auto& i : macho::images())
+        if (i->install_name.rfind("@mods/", 0) == 0) n++;
+    return n;
+}
+
 // Redirects the function at `target` to `replacement`. If `original` is not null it
 // receives a trampoline that runs the replaced function. The first 16 bytes of the
 // target are overwritten, so they must not contain PC-relative instructions (a function
