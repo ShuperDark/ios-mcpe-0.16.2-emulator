@@ -35,6 +35,7 @@
 #include <GL/gl.h>
 
 #include <commdlg.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <condition_variable>
@@ -1131,8 +1132,77 @@ std::string base_name(const wchar_t* path) {
     return narrow(s == std::wstring::npos ? p : p.substr(s + 1));
 }
 
+// A folder of textures (the model details of CustomStevePE: textures the model's files lack): its pictures and those of
+// its sub folders (4 levels), as a ZIP archive without compression; names relative to the folder (UTF-8)
+std::vector<u8> zip_texture_folder(const std::wstring& dir) {
+    static const wchar_t* const kExts[] = {L".png", L".bmp", L".jpg", L".jpeg", L".tga", L".dds", L".gif", L".sph", L".spa"};
+    std::vector<std::pair<std::string, std::vector<u8>>> files;
+    std::vector<std::wstring> pending{L""};
+    size_t total = 0;
+    while (!pending.empty() && files.size() < 4000) {
+        std::wstring rel = pending.back();
+        pending.pop_back();
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW((dir + L"\\" + rel + L"*").c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            std::wstring name = fd.cFileName;
+            if (name == L"." || name == L"..") continue;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (std::count(rel.begin(), rel.end(), L'\\') < 4) pending.push_back(rel + name + L"\\");
+                continue;
+            }
+            std::wstring lower = name;
+            for (auto& c : lower) c = (wchar_t)towlower(c);
+            bool image = false;
+            for (const wchar_t* e : kExts) {
+                size_t n = wcslen(e);
+                image = image || (lower.size() > n && lower.compare(lower.size() - n, n, e) == 0);
+            }
+            if (!image) continue;
+            std::vector<u8> d;
+            if (!read_whole(dir + L"\\" + rel + name, d, 64u << 20) || total + d.size() > kModelLimit) continue;
+            total += d.size();
+            std::string n8 = narrow(rel + name);
+            std::replace(n8.begin(), n8.end(), '\\', '/');
+            files.push_back({n8, std::move(d)});
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    LOGI("remote: packed %zu picture(s) of %s (%zu bytes)", files.size(), narrow(dir).c_str(), total);
+    return make_zip(files);  // (a folder without pictures: an archive with nothing in it, not a cancel)
+}
+
 void pc_file_dialog(int kind) {
     g_dialog_thread = GetCurrentThreadId();
+    if (kind == kPickTextures) {  // a folder (IFileOpenDialog: FOS_PICKFOLDERS)
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        std::vector<u8> data;
+        std::string name;
+        IFileOpenDialog* dlg = nullptr;
+        if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg)))) {
+            DWORD opts = 0;
+            dlg->GetOptions(&opts);
+            dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR);
+            dlg->SetTitle(L"テクスチャのフォルダを選択 (中の画像とサブフォルダの画像を使います)");
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dlg->Show((HWND)window::native_handle())) && SUCCEEDED(dlg->GetResult(&item))) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                    data = zip_texture_folder(path);
+                    name = base_name(path);
+                    LOGI("remote: picked the folder %s (%zu bytes)", narrow(path).c_str(), data.size());
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+            dlg->Release();
+        }
+        CoUninitialize();
+        g_dialog_thread = 0;
+        pick_finish(&data, &name);
+        return;
+    }
     wchar_t file[MAX_PATH] = {};
     OPENFILENAMEW ofn{sizeof ofn};
     ofn.hwndOwner = (HWND)window::native_handle();
@@ -1268,6 +1338,11 @@ void pick_image_begin(int kind) {
         g_pick_data.clear();
         g_pick_name.clear();
         g_pick_on_phone = g_connected;
+        if (g_pick_on_phone && kind == kPickTextures) {  // (the phone has no folders to give)
+            LOGI("remote: a folder cannot be picked on the phone");
+            g_pick_state = 0;
+            return;
+        }
     }
     if (g_pick_on_phone) {
         LOGI("remote: asking the phone for an image");

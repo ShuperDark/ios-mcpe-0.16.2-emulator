@@ -315,6 +315,7 @@ HLE_FUNC(emu_pick_model_begin, void, ()) { remote::pick_image_begin(remote::kPic
 HLE_FUNC(emu_pick_sound_begin, void, ()) { remote::pick_image_begin(remote::kPickSound); }
 // for mods: one or more sound files (.mp3 / .ogg / .wav), always as a ZIP archive of them (stored, UTF-8 names)
 HLE_FUNC(emu_pick_sounds_begin, void, ()) { remote::pick_image_begin(remote::kPickSounds); }
+HLE_FUNC(emu_pick_textures_begin, void, ()) { remote::pick_image_begin(remote::kPickTextures); }
 HLE_FUNC(emu_pick_image_cancel, void, ()) { remote::pick_image_cancel(); }
 HLE_FUNC(emu_pick_image_poll, int, (size_t* len)) { return remote::pick_image_poll(len); }
 HLE_FUNC(emu_pick_image_take, void, (void* out)) { remote::pick_image_take(out); }

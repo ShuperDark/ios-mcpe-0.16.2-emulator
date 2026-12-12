@@ -435,6 +435,9 @@ Java 版のシェーダーパック（OptiFine / Shaders Mod 形式の `.zip`）
 - エンティティ（動物・プレイヤーなど）もパックの影マップに描くので、シェーダーの影を落とします（バニラの足元の丸い影は描きません）。
   カーソルが当たっているブロックの枠・明るい表示は、ゲームと同じ描き方で描きます
 - 穴の開いたテクスチャ（葉・草・羊の顔・エンダーマンの目など）は、ゲームのシェーダーと同じ条件で透明にします
+- 頂点の色だけで加算で描くもの（雷、Mod の光のビーム：CustomStevePE のスポットライトなど）は、パックの処理が終わった絵に
+  あとから加算します（G バッファに書かず、影のあるパックではそのままだと描かれないため）。ワールドの深度（depthtex0）より
+  奥の部分は隠れます
 - エンチャントの光沢（グリント）：ゲームはアイテムと光沢を 1 回で描きますが、Java 版と同じく、アイテムをふつうに描いたあと
   `gbuffers_armor_glint` で光沢のテクスチャを重ねます（ゲームと同じ 2 枚の層の動き、加算の合成）
 - 2 ブロックの高さの草・花（ラージファーン、ライラックなど）は上下とも揺れます
@@ -513,7 +516,8 @@ iPhone の写真・ファイル選択。PNG / JPEG / BMP / GIF のファイル�
 いつも ZIP にまとめて渡します。iPhone でも複数選択して、ページ側で同じ形の ZIP にします）、音声の再生 `emu_sound_load` / `emu_sound_play` /
 `emu_sound_play_ex`（途中から・速さを変えて再生）/ `emu_sound_set_volume`（再生中の音量）/ `emu_sound_length` / `emu_sound_stop` /
 `emu_sound_playing` / `emu_sound_free`（MP3 / Ogg Vorbis / WAV をエミュレータ側でデコードし、ゲームの音声に混ぜて PC と iPhone に出します）、
-MMD モーション（.vmd）の選択 `emu_pick_motion_begin`、選んだファイルの名前 `emu_pick_name`、キーの状態 `emu_key_down`、
+MMD モーション（.vmd）の選択 `emu_pick_motion_begin`、テクスチャのフォルダの選択 `emu_pick_textures_begin`（PC のみ。フォルダと
+そのサブフォルダの画像を ZIP にまとめて渡します。画像がなければ空の ZIP、iPhone 接続中はすぐにキャンセル扱い）、選んだファイルの名前 `emu_pick_name`、キーの状態 `emu_key_down`、
 iPhone の画面の左上に出すボタン `emu_overlay_button` / `emu_overlay_taps`（ゲームのボタンの画像とフォントで、半透明で表示します））を使えます。
 
 ### Visual Studio のプロジェクト
@@ -538,8 +542,8 @@ Visual Studio の「新しいプロジェクトの作成」から作る場合は
 | 変数 | 内容 |
 |---|---|
 | `EMU_WINDOW_SIZE=1600x900` | ウィンドウサイズ（ピクセル） |
-| `EMU_SCREENSHOT=<dir>` / `EMU_SCREENSHOT_EVERY=<秒>` | フレームを BMP で保存 |
-| `EMU_AUTOTAP="25:640,370;90:key=E;92:keydown=W;94:keyup=W;95:mouse=100,0;96:mbutton=1,1"` | 指定秒にタップ / キー / マウス入力（自動テスト用） |
+| `EMU_SCREENSHOT=<dir>` / `EMU_SCREENSHOT_EVERY=<秒>` / `EMU_SCREENSHOT_FROM=<秒>` | フレームを BMP で保存（FROM: 起動から何秒後に撮り始めるか） |
+| `EMU_AUTOTAP="25:640,370;90:key=E;92:keydown=W;94:keyup=W;95:mouse=100,0;96:mbutton=1,1;97:down=300,200;97.5:pos=400,200;98:up=400,200"` | 指定秒にタップ / キー / マウス入力（自動テスト用。`down` / `pos` / `up` はその位置で左ボタンを押す / ポインタを動かす / 離す：ドラッグ） |
 | `EMU_WATCHDOG=<秒>` | 定期的に全ゲストスレッドのレジスタ/バックトレースを出力 |
 | `EMU_TRACE_EXCEPTIONS=1` | ホスト側の first-chance 例外と直前の GL 呼び出しを出力 |
 | `EMU_LOOP_STATS=1` | メインループ/描画回数の統計 |

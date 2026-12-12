@@ -2139,6 +2139,7 @@ void attach_gbuffers() {
 void clear_water_draws();
 void draw_deferred_water();
 
+void clear_glows();
 void begin_world() {
     // the nether: the camera entity's dimension; not known: the overworld's Dimension::getTimeOfDay (the sky, the sun)
     // is not called there (it is after going through a portal: the overworld stays loaded)
@@ -2162,6 +2163,7 @@ void begin_world() {
     g_f.clouds_early = g_f.opaque_after_clouds = false;
     g_terrain_draws.clear();
     clear_water_draws();
+    clear_glows();
     double now = seconds_now();
     if (g_f.start_time == 0) g_f.start_time = g_f.last_time = now - 0.016;
     g_f.frame_time = std::clamp(now - g_f.last_time, 0.001, 0.25);  // (packs divide by it: never 0)
@@ -2364,6 +2366,153 @@ void bind_composite_textures(const Program& pr, const char* stage) {
     bind_tex(kUnitNoise, noise ? noise : g_t.noise, 0);
 }
 
+// ============================================================================ additive glow draws
+// The world's draws of vertex colours added to the picture (blending with GL_ONE as the destination factor: the game's
+// lightning, mods' beams of light). They write no G-buffer data a pack could use, and a pack with shadows would not draw
+// them at all (the basic draws: see on_draw); drawn into the picture as they are, the composites would light them as the
+// terrain behind. So they are kept (their vertices copied: a temporary mesh's buffer is used again later in the frame)
+// and added to the finished picture after the final pass, hidden where the world's depth (depthtex0) is nearer.
+struct GlowDraw {
+    std::vector<float> pos, col;  // x y z / r g b a per vertex
+    std::vector<uint32_t> idx;
+    float wvp[16];
+    GLint src = GL_SRC_ALPHA, dst = GL_ONE;
+};
+std::vector<GlowDraw> g_glow_draws;
+void clear_glows() { g_glow_draws.clear(); }
+
+// reads `n` vertices of an attribute (from its buffer, or the client's memory) as floats, `comps` per vertex
+bool read_vertices(const AttribState& a, uint32_t n, int comps, float fill_w, std::vector<float>& out) {
+    out.assign((size_t)n * comps, 0);
+    if (!a.enabled) return false;
+    int ts = type_size(a.type);
+    size_t bytes = (size_t)a.stride * (n - 1) + (size_t)a.size * ts;
+    std::vector<uint8_t> raw(bytes);
+    if (a.buffer) glGetNamedBufferSubData_(a.buffer, (GLintptr)a.offset, (GLsizeiptr)bytes, raw.data());
+    else if (a.offset) memcpy(raw.data(), (const void*)a.offset, bytes);
+    else return false;
+    for (uint32_t v = 0; v < n; v++) {
+        const uint8_t* p = raw.data() + (size_t)v * a.stride;
+        for (int c = 0; c < comps; c++) {
+            float f = c == 3 ? fill_w : 0;
+            if (c < a.size) {
+                switch (a.type) {
+                case 0x1406: memcpy(&f, p + c * 4, 4); break;                                        // float
+                case 0x1401: f = p[c] * (a.normalized ? 1 / 255.0f : 1.0f); break;                    // unsigned byte
+                case 0x1400: f = (int8_t)p[c] * (a.normalized ? 1 / 127.0f : 1.0f); break;             // byte
+                case 0x1403: { uint16_t s; memcpy(&s, p + c * 2, 2); f = s * (a.normalized ? 1 / 65535.0f : 1.0f); break; }
+                case 0x1402: { int16_t s; memcpy(&s, p + c * 2, 2); f = s * (a.normalized ? 1 / 32767.0f : 1.0f); break; }
+                default: break;
+                }
+            }
+            out[(size_t)v * comps + c] = f;
+        }
+    }
+    return true;
+}
+
+// keeps the draw now made (a GL_TRIANGLES list of vertex colours) for draw_glows
+void keep_glow(const GameProgram& gp, GLenum mode, int first, int count, GLenum type, const void* indices, bool elements,
+               const float wvp[16]) {
+    if (mode != GL_TRIANGLES || count <= 0 || g_glow_draws.size() > 256) return;
+    GlowDraw g;
+    g.idx.resize(count);
+    if (elements) {
+        int ts = type == 0x1405 ? 4 : type == 0x1403 ? 2 : 1;
+        std::vector<uint8_t> raw((size_t)count * ts);
+        GLint ebo = 0;
+        glGetIntegerv(kElementArrayBufferBinding, &ebo);
+        if (ebo) glGetNamedBufferSubData_(ebo, (GLintptr)indices, (GLsizeiptr)raw.size(), raw.data());
+        else if (indices) memcpy(raw.data(), indices, raw.size());
+        else return;
+        for (int i = 0; i < count; i++) {
+            uint32_t v = 0;
+            memcpy(&v, raw.data() + (size_t)i * ts, ts);
+            g.idx[i] = v;
+        }
+    } else {
+        for (int i = 0; i < count; i++) g.idx[i] = (uint32_t)(first + i);
+    }
+    uint32_t n = *std::max_element(g.idx.begin(), g.idx.end()) + 1;
+    if (n > 1000000) return;
+    if (!read_vertices(read_attrib(gp.attr.pos), n, 3, 1, g.pos)) return;
+    if (!read_vertices(read_attrib(gp.attr.color), n, 4, 1, g.col))
+        for (size_t i = 0; i < g.col.size(); i++) g.col[i] = 1;
+    memcpy(g.wvp, wvp, sizeof g.wvp);
+    glGetIntegerv(0x0BE1, &g.src);  // GL_BLEND_SRC
+    glGetIntegerv(0x0BE0, &g.dst);  // GL_BLEND_DST
+    g_glow_draws.push_back(std::move(g));
+}
+
+// adds the kept glows to the finished picture (the game's framebuffer is bound)
+void draw_glows() {
+    if (g_glow_draws.empty()) return;
+    static Program prog;
+    static bool tried = false;
+    static GLuint vbo[3] = {0, 0, 0};
+    if (!tried) {
+        tried = true;
+        Source src;
+        src.vs = R"(#version 120
+varying vec4 color;
+void main() { color = gl_Color; gl_Position = ftransform(); }
+)";
+        src.fs = R"(#version 120
+uniform sampler2D depth;
+uniform vec2 size;
+varying vec4 color;
+void main() {
+    if (gl_FragCoord.z > texture2D(depth, gl_FragCoord.xy / size).r + 0.00002) discard;
+    gl_FragColor = color;
+}
+)";
+        AttribLocs a;
+        a.pos = 0;
+        a.color = 1;
+        link_program(prog, src, a, "glow");
+        glGenBuffers_(3, vbo);
+    }
+    if (!prog.ok) {
+        g_glow_draws.clear();
+        return;
+    }
+    glPushAttrib(GL_COLOR_BUFFER_BIT | GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_POLYGON_BIT | GL_TRANSFORM_BIT | GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(0);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glEnable(GL_BLEND);
+    glUseProgram_(prog.id);
+    glUniform1i_(glGetUniformLocation_(prog.id, "depth"), kUnitDepth0);
+    glUniform2f_(glGetUniformLocation_(prog.id, "size"), (float)g_drawable_w, (float)g_drawable_h);
+    bind_tex(kUnitDepth0, g_t.depth[0], g_t.sampler_plain);
+    glBindVertexArray_(g_t.vao);
+    for (GLuint l = 0; l < 16; l++) glDisableVertexAttribArray_(l);
+    for (const GlowDraw& g : g_glow_draws) {
+        glBlendFunc(g.src, g.dst);
+        Mat4 m;
+        memcpy(m.m, g.wvp, sizeof m.m);
+        fixed_matrices(m, Mat4::identity(), false);
+        glBindBuffer_(kArrayBuffer, vbo[0]);
+        glBufferData_(kArrayBuffer, GLsizeiptr(g.pos.size() * 4), g.pos.data(), kStaticDraw);
+        glVertexAttribPointer_(0, 3, kFloat, GL_FALSE, 12, nullptr);
+        glEnableVertexAttribArray_(0);
+        glBindBuffer_(kArrayBuffer, vbo[1]);
+        glBufferData_(kArrayBuffer, GLsizeiptr(g.col.size() * 4), g.col.data(), kStaticDraw);
+        glVertexAttribPointer_(1, 4, kFloat, GL_FALSE, 16, nullptr);
+        glEnableVertexAttribArray_(1);
+        glBindBuffer_(kElementArrayBuffer, vbo[2]);
+        glBufferData_(kElementArrayBuffer, GLsizeiptr(g.idx.size() * 4), g.idx.data(), kStaticDraw);
+        glDrawElements(GL_TRIANGLES, (GLsizei)g.idx.size(), 0x1405, nullptr);
+    }
+    glDisableVertexAttribArray_(0);
+    glDisableVertexAttribArray_(1);
+    glBindSampler_(kUnitDepth0, 0);
+    glPopAttrib();
+    g_glow_draws.clear();
+}
+
 void draw_composites() {
     // the game's state
     GLint prog = 0, vao = 0, abuf = 0, active = 0;
@@ -2529,6 +2678,7 @@ void main() {
         Program dummy;
         draw_quad(dummy);
     }
+    draw_glows();  // (the additive glows of the world, into the finished picture)
     // debug: <data>/shader_debug.txt "show=N" shows colortexN (8: depthtex0, 9: shadowtex0, 10: shadowcolor0, 11: depthtex1) instead
     {
         static double next_read = 0;
@@ -3746,6 +3896,15 @@ bool on_draw(unsigned mode, int first, int count, unsigned type, const void* ind
     }
     // drawn as the game draws them, into colortex0 only: the block selection (its overlay and outline), the entities'
     // shadows (stencil volumes and the darkening over them), lines; the pack's programs would overwrite its other buffers
+    // added glows (vertex colours, GL_ONE as the destination factor): kept for after the final pass (draw_glows)
+    if (gp.kind == kKBasic && g_f.terrain_seen && !g_f.hand && !split && glIsEnabled(GL_BLEND)) {
+        GLint dst = 0;
+        glGetIntegerv(0x0BE0, &dst);  // GL_BLEND_DST
+        if (dst == GL_ONE) {
+            keep_glow(gp, mode, first, count, type, indices, elements, wvp);
+            return true;
+        }
+    }
     if (gp.kind == kKBasic && g_f.terrain_seen && g_pack->shadow.present && mode >= 4 /* triangles */) return true;
     if (gp.kind == kKOverlay || (gp.kind == kKBasic && g_f.terrain_seen)) {
         GLenum db = kColorAttachment0;

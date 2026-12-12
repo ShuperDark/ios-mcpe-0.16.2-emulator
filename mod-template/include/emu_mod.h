@@ -53,6 +53,11 @@ void emu_pick_sound_begin(void);
 // files (stored, UTF-8 names, even for one file); emu_pick_name gives the first one's name.
 void emu_pick_sounds_begin(void);
 
+// A folder of textures (answered through emu_pick_image_poll / take): a ZIP archive of the pictures in it and in its sub
+// folders (stored, UTF-8 names relative to the folder); emu_pick_name gives the folder's name. PC only (on the phone it
+// is cancelled at once).
+void emu_pick_textures_begin(void);
+
 // MMD motion picker (answered through emu_pick_image_poll / take): a .vmd file.
 void emu_pick_motion_begin(void);
 // The name of the file the last picker returned (UTF-8, without its folder) into out (n bytes

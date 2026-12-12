@@ -840,8 +840,9 @@ HLE_FUNC_R(emu_poll_events, int, (window::Event* out, int max)) {
                 if (e.type == window::EvKeyDown && !(e.mods & 0x100)) g_debug_screen = !g_debug_screen;
                 continue;
             }
-            // keys go to the game unless a text field has them (Esc always closes the screen)
-            if (keys_to_game && ready && !(e.mods & 0x100) && (!window::text_input_active() || e.id == 0x1b))
+            // keys go to the game unless a text field has them (Esc always closes the screen; Tab is the chat's
+            // autocomplete, button.menu_autocomplete: the text field takes no tab)
+            if (keys_to_game && ready && !(e.mods & 0x100) && (!window::text_input_active() || e.id == 0x1b || e.id == 0x09))
                 patches::game_key(e.id, e.type == window::EvKeyDown);
             break;
         default: break;

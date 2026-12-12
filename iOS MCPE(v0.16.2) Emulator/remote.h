@@ -32,7 +32,7 @@ bool audio(const s16* samples, int frames, int rate);
 // picked (a .zip, or a lone .pmx / .pmd without its textures).
 // kind 3 = a sound (.mp3 / .ogg / .wav), 4 = an MMD motion (.vmd), 5 = one or more sounds (a ZIP archive of them,
 // stored, UTF-8 names; a phone packs the files it picked the same way).
-enum PickKind { kPickSkin = 0, kPickMedia = 1, kPickModel = 2, kPickSound = 3, kPickMotion = 4, kPickSounds = 5 };
+enum PickKind { kPickSkin = 0, kPickMedia = 1, kPickModel = 2, kPickSound = 3, kPickMotion = 4, kPickSounds = 5, kPickTextures = 6 };
 void pick_image_begin(int kind = kPickSkin);
 int pick_image_poll(size_t* len);
 void pick_image_take(void* out);

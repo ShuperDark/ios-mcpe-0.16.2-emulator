@@ -339,6 +339,8 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         u32 c = (u32)wp;
         if (c >= 0xd800 && c < 0xdc00) { hi = (wchar_t)c; return 0; }
         if (c >= 0xdc00 && c < 0xe000 && hi) { c = 0x10000 + ((hi - 0xd800) << 10) + (c - 0xdc00); hi = 0; }
+        if (c == '	') return 0;  // (Tab is a key of the game's - the chat's autocomplete -, not a character: the font draws
+                                   // it as a stray letter)
         push({EvChar, 0, 0, 0, c, mods()});
         return 0;
     }
@@ -436,14 +438,15 @@ void size(int* w, int* h) {
 // debug: EMU_AUTOTAP="12:640,370;20:300,200" taps (window pixels) at the given seconds.
 // Other entries: "20:key=E" (press+release; ESC or #<vk> also work), "20:keydown=W",
 // "22:keyup=W", "20:mouse=100,0" (relative motion), "20:mbutton=1,1" (game mouse button
-// 1 left / 2 right, 1 down / 0 up).
+// 1 left / 2 right, 1 down / 0 up), "20:down=300,200" / "21:pos=400,200" / "22:up=400,200" (the left button
+// pressed, the pointer moved, released there: a drag).
 static int autotap_vk(const char* k) {
     if (_stricmp(k, "ESC") == 0) return VK_ESCAPE;
     if (k[0] == '#') return atoi(k + 1);
     return toupper((u8)k[0]);
 }
 static void autotap() {
-    enum { Tap, Key, KeyDown, KeyUp, Move, MButton };
+    enum { Tap, Key, KeyDown, KeyUp, Move, MButton, Down, Pos, Up };
     struct Item { double t; int kind; float x, y; };
     static std::vector<Item> items;
     static bool parsed = false;
@@ -465,6 +468,9 @@ static void autotap() {
                 else if (sscanf(item.c_str(), "%lf:key=%15[^;]", &t, key) == 2) items.push_back({t, Key, 0, (float)autotap_vk(key)});
                 else if (sscanf(item.c_str(), "%lf:mouse=%f,%f", &t, &x, &y) == 3) items.push_back({t, Move, x, y});
                 else if (sscanf(item.c_str(), "%lf:mbutton=%f,%f", &t, &x, &y) == 3) items.push_back({t, MButton, x, y});
+                else if (sscanf(item.c_str(), "%lf:down=%f,%f", &t, &x, &y) == 3) items.push_back({t, Down, x, y});
+                else if (sscanf(item.c_str(), "%lf:pos=%f,%f", &t, &x, &y) == 3) items.push_back({t, Pos, x, y});
+                else if (sscanf(item.c_str(), "%lf:up=%f,%f", &t, &x, &y) == 3) items.push_back({t, Up, x, y});
                 else if (sscanf(item.c_str(), "%lf:%f,%f", &t, &x, &y) == 3) items.push_back({t, Tap, x, y});
                 pos = e + 1;
             }
@@ -483,6 +489,15 @@ static void autotap() {
         case KeyUp: PostMessageW(g_hwnd, WM_KEYUP, (WPARAM)it.y, 1 | (1u << 30) | (1u << 31)); break;
         case Move: push({EvGameMouseMove, 0, it.x, it.y}); break;
         case MButton: push({EvGameMouseButton, (s32)it.x, g_w / 2.0f, g_h / 2.0f, (u32)(s32)it.y}); break;
+        case Down:
+            push({EvGameMousePos, 0, it.x, it.y});
+            push({EvGameMouseButton, 1, it.x, it.y, 1});
+            break;
+        case Pos: push({EvGameMousePos, 0, it.x, it.y}); break;
+        case Up:
+            push({EvGameMousePos, 0, it.x, it.y});
+            push({EvGameMouseButton, 1, it.x, it.y, 0});
+            break;
         default:
             if (g_touch_menus) {
                 push({EvPointerDown, 0, it.x, it.y});
@@ -550,9 +565,10 @@ void present(u32 rb, int rb_w, int rb_h) {
     glViewport(0, 0, g_cw, g_ch);
     glClearColor(0, 0, 0, 1);
     if (rb_w != g_cw || rb_h != g_ch) glClear(GL_COLOR_BUFFER_BIT);
-    // debug: EMU_SCREENSHOT=<dir> writes the frame every EMU_SCREENSHOT_EVERY seconds (default 5)
+    // debug: EMU_SCREENSHOT=<dir> writes the frame every EMU_SCREENSHOT_EVERY seconds (default 5), from
+    // EMU_SCREENSHOT_FROM seconds on (default 0)
     static const char* shot_dir = getenv("EMU_SCREENSHOT");
-    static double next_shot = 0;
+    static double next_shot = getenv("EMU_SCREENSHOT_FROM") ? atof(getenv("EMU_SCREENSHOT_FROM")) : 0;  // (seconds after start)
     static int shot_no = 0;
     if (shot_dir && ts() >= next_shot) {
         const char* ev = getenv("EMU_SCREENSHOT_EVERY");

@@ -436,9 +436,22 @@ static void keyboard_note(NSString* name, BOOL shown) {
 - (instancetype)initWithFrame:(CGRect)f textContainer:(id)c { (void)c; return [self initWithFrame:f]; }
 - (void)dealloc { [_text release]; [_font release]; [super dealloc]; }
 - (NSString*)text { return [[_text copy] autorelease]; }
+// a selection set by the program (the text set, the caret moved) is told to the delegate a little later, as UIKit does:
+// the game sets the text after a Tab completion and its caret is moved to the end then (the game's text box shows the
+// new text only after that frame: told at once, the caret would be put in the old, shorter text)
+- (void)_noteSelectionLater {
+    if (![_tdelegate respondsToSelector:@selector(textViewDidChangeSelection:)]) return;
+    [self retain];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if ([self->_tdelegate respondsToSelector:@selector(textViewDidChangeSelection:)])
+            objc_msgSend(self->_tdelegate, @selector(textViewDidChangeSelection:), self);
+        [self release];
+    });
+}
 - (void)setText:(NSString*)t {
     [_text setString:t ? t : @""];
     _sel = NSMakeRange([_text length], 0);
+    [self _noteSelectionLater];
 }
 - (void)setAttributedText:(id)t { [self setText:[t description]]; }
 - (id)attributedText { return [self text]; }
@@ -448,6 +461,7 @@ static void keyboard_note(NSString* name, BOOL shown) {
 - (void)setSelectedRange:(NSRange)r {
     if (NSMaxRange(r) > [_text length]) r = NSMakeRange([_text length], 0);
     _sel = r;
+    [self _noteSelectionLater];
 }
 - (BOOL)hasText { return [_text length] > 0; }
 - (BOOL)canBecomeFirstResponder { return YES; }
