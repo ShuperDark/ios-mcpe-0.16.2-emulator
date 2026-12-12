@@ -17,6 +17,10 @@ bool connected();   // a phone is connected (touch UI, PC mouse ignored)
 // Called by window::present with the game's frame bound as GL_READ_FRAMEBUFFER.
 void capture(int w, int h);
 void set_text_input(bool on);  // the game wants / no longer wants keyboard input
+// a mod's own text field: the phone's keyboard bar shown (the PC's keys still go to the game); the phone's characters
+// are kept for mod_text_poll (8 = erase one, '\r' = Enter) instead of being sent to the game
+void set_mod_text_input(bool on);
+int mod_text_poll(u32* out, int max);
 std::string url();             // e.g. "http://192.168.1.10:8080" (empty when not running)
 
 // Game audio (interleaved 16-bit stereo) for the phone. Returns true when the PC should

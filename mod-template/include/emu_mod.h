@@ -71,6 +71,13 @@ int emu_pick_name(char* out, size_t n);
 void emu_overlay_button(int mode, const char* label);
 int emu_overlay_taps(void);
 
+// A text field of the mod's own, typed on the phone connected to the remote screen: emu_text_input(1) shows the
+// phone's keyboard bar (as the game's text fields do; the PC's keys still go to the game as before), 0 hides it.
+// While it is on, emu_text_input_poll gives the characters typed on the phone (Unicode code points; 8 = erase one,
+// '\r' = Enter), up to max of them; it returns how many.
+void emu_text_input(int on);
+int emu_text_input_poll(uint32_t* out, int max);
+
 // 1 while the key (a Windows virtual-key code, e.g. 'P' = 0x50) is held down, the emulator's
 // window is in front and no text field takes the keys.
 int emu_key_down(int vk);

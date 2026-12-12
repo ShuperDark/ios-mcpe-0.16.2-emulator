@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <thread>
 
@@ -59,6 +60,11 @@ std::atomic<bool> g_connected{false};
 std::atomic<bool> g_broken{false};   // a send failed: the network thread closes the client
 std::atomic<int> g_inflight{0};
 std::atomic<bool> g_text_input{false};
+// a mod's own text field (emu_text_input): the phone's keyboard bar shown, what is typed kept for the mod (not the game)
+std::atomic<bool> g_mod_text{false};
+std::mutex g_mod_chars_lock;
+std::deque<u32> g_mod_chars;
+const char* kb_state() { return g_text_input || g_mod_text ? "kb 1" : "kb 0"; }
 std::atomic<int> g_game_w{0}, g_game_h{0};
 std::atomic<bool> g_usb_peer{false};     // the phone is connected through USB (Personal Hotspot)
 
@@ -330,6 +336,15 @@ void release_touches() {
         }
 }
 
+// a character typed on the phone: to the mod's text field while it takes them, else to the game
+void put_char(u32 cp) {
+    if (g_mod_text && !g_text_input) {
+        std::lock_guard lk(g_mod_chars_lock);
+        if (g_mod_chars.size() < 4096) g_mod_chars.push_back(cp);
+        return;
+    }
+    post(window::EvChar, 0, 0, 0, cp);
+}
 void post_text(const std::string& s) {  // UTF-8 -> one Char event per code point
     for (size_t i = 0; i < s.size();) {
         u8 c = (u8)s[i];
@@ -339,7 +354,7 @@ void post_text(const std::string& s) {  // UTF-8 -> one Char event per code poin
         for (int k = 1; k < n && i + k < s.size(); k++) cp = cp << 6 | ((u8)s[i + k] & 0x3f);
         i += n;
         if (cp == '\n' || cp == '\r') cp = '\r';
-        post(window::EvChar, 0, 0, 0, cp);
+        put_char(cp);
     }
 }
 
@@ -352,12 +367,12 @@ void handle_message(const std::string& m) {
         return;
     }
     if (m.rfind("t ", 0) == 0) { post_text(m.substr(2)); return; }
-    if (m == "e") { post(window::EvChar, 0, 0, 0, '\r'); return; }
+    if (m == "e") { put_char('\r'); return; }
     if (m == "pc") { pick_finish(nullptr); return; }
     if (m.rfind("pn ", 0) == 0) { g_phone_pick_name = m.substr(3); return; }  // the name of the file that follows
     if (m == "ob") { g_overlay_taps++; return; }                              // the mod's button was tapped
     if (sscanf(m.c_str(), "b %d", &id) == 1) {
-        for (int i = 0; i < std::min(id, 1000); i++) post(window::EvChar, 0, 0, 0, 8);
+        for (int i = 0; i < std::min(id, 1000); i++) put_char(8);
         return;
     }
     if (sscanf(m.c_str(), "s %f %f", &x, &y) == 2) {
@@ -553,7 +568,7 @@ bool handle_http(SOCKET s, const std::string& req, bool usb) {
         g_mode_tap_done = false;
         g_connected = true;
         g_usb_peer = usb;
-        ws_text(g_text_input ? "kb 1" : "kb 0");
+        ws_text(kb_state());
         send_overlay();
         window::set_title_suffix(connected_title().c_str());
         LOGI("remote: phone connected (%s)", usb ? "USB" : "network");
@@ -866,8 +881,28 @@ void start() {
 bool connected() { return g_connected; }
 
 void set_text_input(bool on) {
-    if (g_text_input.exchange(on) == on) return;
-    if (g_connected) ws_text(on ? "kb 1" : "kb 0");
+    bool was = g_text_input || g_mod_text;
+    g_text_input = on;
+    if (g_connected && was != (g_text_input || g_mod_text)) ws_text(kb_state());
+}
+
+void set_mod_text_input(bool on) {
+    bool was = g_text_input || g_mod_text;
+    if (g_mod_text.exchange(on) != on) {
+        std::lock_guard lk(g_mod_chars_lock);
+        g_mod_chars.clear();
+    }
+    if (g_connected && was != (g_text_input || g_mod_text)) ws_text(kb_state());
+}
+
+int mod_text_poll(u32* out, int max) {
+    std::lock_guard lk(g_mod_chars_lock);
+    int n = 0;
+    while (n < max && !g_mod_chars.empty()) {
+        out[n++] = g_mod_chars.front();
+        g_mod_chars.pop_front();
+    }
+    return n;
 }
 
 std::string url() { return g_url; }
