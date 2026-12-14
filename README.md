@@ -520,7 +520,11 @@ MMD モーション（.vmd）の選択 `emu_pick_motion_begin`、テクスチャ
 そのサブフォルダの画像を ZIP にまとめて渡します。画像がなければ空の ZIP、iPhone 接続中はすぐにキャンセル扱い）、選んだファイルの名前 `emu_pick_name`、キーの状態 `emu_key_down`、
 iPhone の画面の左上に出すボタン `emu_overlay_button` / `emu_overlay_taps`（ゲームのボタンの画像とフォントで、半透明で表示します）、
 Mod 独自の入力欄を iPhone のキーボードで入力させる `emu_text_input` / `emu_text_input_poll`（iPhone の画面の上に入力欄を出し、打った文字を
-ゲームではなく Mod に渡します。PC のキー入力はそのままゲームに届きます））を使えます。
+ゲームではなく Mod に渡します。PC のキー入力はそのままゲームに届きます）、スキンメッシュ（MMD モデルなど）の
+スキニング `emu_skin`、描く三角形の選別（裏面の除外・両面の表裏の選択）`emu_cull_triangles`、ゲームの頂点形式での書き込み
+`emu_pack_vertices` とインデックスの書き込み `emu_pack_indices`（毎フレーム数万〜十数万頂点を処理するループを、エミュレートされた
+ARM のコードではなくエミュレータ側のネイティブコードで、大きいものは複数のスレッドで実行します。古いエミュレータにはないので、
+Mod 側は `dlsym` で探し、なければ自前のループを使ってください））を使えます。
 
 ### Visual Studio のプロジェクト
 

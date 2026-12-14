@@ -99,6 +99,78 @@ int emu_sound_play_ex(int sound, float volume, float start, float rate);
 void emu_sound_set_volume(int voice, float volume);
 float emu_sound_length(int sound);
 
+// Skinned models (MMD and the like): work done natively, many times faster than the same loops in a
+// mod's own (emulated) code. Older emulators do not have them: look them up with
+// dlsym(RTLD_DEFAULT, "emu_skin") and keep a loop of your own for when it is null.
+//
+// emu_skin: linear blend skinning of n vertices (idx: their indices, or null for 0..n-1). A vertex
+// is `stride` bytes laid out as EmuSkinVertex (more may follow). bones: 12 floats per bone, a 3x3
+// rotation (row-major: r[0..2] is the first row) and then the translation. rest: the positions to
+// skin instead of the vertices' own (3 floats per vertex, e.g. with morphs applied), or null.
+// out_pos / out_nrm: 3 floats per vertex, written at the vertex's index. Bone indices from
+// bone_count on are left out.
+typedef struct EmuSkinVertex {
+    float pos[3];
+    float nrm[3];
+    float uv[2];        // (not used)
+    uint16_t bone[4];
+    float weight[4];
+    int32_t bones;      // the number of (bone, weight) pairs used, 0..4
+} EmuSkinVertex;
+void emu_skin(const void* verts, size_t stride, const uint32_t* idx, size_t n, const float* rest,
+              const float* bones, size_t bone_count, float* out_pos, float* out_nrm);
+
+// emu_cull_triangles: the triangles of an indexed mesh that are to be drawn, for materials that do
+// not cull faces themselves. Writes the indices kept to out (at most c->count) and returns how many.
+//   mode 0: all of them (only those with hidden vertices are left out)
+//   mode 1: one-sided faces: those seen from the back are left out. A face's side is its vertex
+//           normals' (the sum of the three), compared with its winding's normal.
+//   mode 2: two-sided faces: the indices are in sixes, a triangle and then its back; the front is
+//           kept when its vertex normals face the viewer (the sum over its three vertices), else
+//           the back.
+// The viewer (eye) is in the positions' space multiplied by scale: x, y, z and w = 1 (a point) or
+// w = 0 (a direction toward the viewer: orthographic views).
+typedef struct EmuCullTriangles {
+    const uint32_t* indices;  // 3 per triangle (mode 2: 6 per pair)
+    size_t count;             // the number of indices
+    const uint32_t* map;      // index -> vertex (into pos, nrm and hidden); null: the index is the vertex
+    const float* pos;         // 3 floats per vertex
+    const float* nrm;         // 3 floats per vertex
+    const uint8_t* hidden;    // 1 per vertex: triangles with a hidden vertex are left out; may be null
+    float eye[4];
+    float scale;
+    int32_t mode;
+} EmuCullTriangles;
+size_t emu_cull_triangles(const EmuCullTriangles* c, uint32_t* out);
+
+// emu_pack_vertices: writes vertices in the game's vertex format (mce::VertexFormat: a position of
+// 3 floats, a normal of 4 signed bytes, a uv of 2 unsigned shorts; rounded toward +infinity as the
+// game's Tessellator does) - e.g. straight into the Tessellator's buffer. Vertex i (< count) is
+// written at dst + i * stride from the source vertex s = map ? map[i] : i:
+//   position: (add + inner * (pre * pos[s])) * outer      (per axis; at pos_offset)
+//   normal:   nrm[s] * 127, turned over when flip && i < flip_count && flip[i]   (at nrm_offset)
+//   uv:       the 2 floats at uv + s * uv_stride, * 65535                         (at uv_offset)
+// An offset of -1: that field is not written. The bytes of a vertex not written are left as they are.
+typedef struct EmuPackVertices {
+    uint8_t* dst;
+    uint64_t stride;
+    uint64_t count;
+    const uint32_t* map;
+    const float* pos;  // 3 floats per source vertex
+    const float* nrm;  // 3 floats per source vertex
+    const uint8_t* uv;
+    uint64_t uv_stride;
+    const uint8_t* flip;
+    uint64_t flip_count;
+    float pre, inner;
+    float add[3];
+    float outer[3];
+    int32_t pos_offset, nrm_offset, uv_offset, reserved;
+} EmuPackVertices;
+void emu_pack_vertices(const EmuPackVertices* p);
+// emu_pack_indices: count indices from src to dst as `size`-byte integers (1, 2 or 4; the low bytes).
+void emu_pack_indices(void* dst, int size, const uint32_t* src, size_t count);
+
 #ifdef __cplusplus
 }
 #endif

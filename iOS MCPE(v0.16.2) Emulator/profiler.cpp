@@ -133,11 +133,14 @@ void sampler() {
                 if (SuspendThread(e->h) == (DWORD)-1) continue;
                 CONTEXT ctx{};
                 ctx.ContextFlags = CONTEXT_CONTROL;
-                if (GetThreadContext(e->h, &ctx)) {
+                bool got = GetThreadContext(e->h, &ctx) != 0;
+                ResumeThread(e->h);
+                // recorded after the thread runs again: the map allocates, and the suspended thread
+                // may hold the heap's lock (a deadlock while a mod loads its files at start)
+                if (got) {
                     e->rips[ctx.Rip]++;
                     e->samples++;
                 }
-                ResumeThread(e->h);
             }
         }
         QueryPerformanceCounter(&t);
