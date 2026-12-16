@@ -1508,6 +1508,8 @@ struct FrameState {
 // previous matrices are drawn twice: elsewhere as they are, on it with the previous matrices = the current ones.
 constexpr GLint kCamStencil = 0x80;
 std::atomic<bool> g_draw_cam_entity{false};  // the entity drawn now is the camera's (set_draw_entity)
+std::atomic<int> g_shadow_cast{0};           // set_shadow_cast: 0 as usual, 1 no shadow, 2 the shadow alone
+bool g_shadow_only = false;                  // the draw now is only into the shadow map (on_draw)
 
 // the stencil written by the draws (after the camera's entity was drawn): the bit set (cam) or cleared
 void mark_camera_entity(bool cam) {
@@ -3790,7 +3792,16 @@ bool filter_draw(GameProgram& gp, GLuint prog) {
     return false;
 }
 
+bool on_draw_pack(unsigned mode, int first, int count, unsigned type, const void* indices, bool elements);
 bool on_draw(unsigned mode, int first, int count, unsigned type, const void* indices, bool elements) {
+    if (g_shadow_cast.load() != 2) return on_draw_pack(mode, first, count, type, indices, elements);
+    // the shadow alone: an entity's draw into the shadow map (when the pack has shadows), nothing else
+    g_shadow_only = true;
+    on_draw_pack(mode, first, count, type, indices, elements);
+    g_shadow_only = false;
+    return true;
+}
+bool on_draw_pack(unsigned mode, int first, int count, unsigned type, const void* indices, bool elements) {
     if (!g_ready) return false;
     refresh_video_settings();
     {
@@ -3812,6 +3823,8 @@ bool on_draw(unsigned mode, int first, int count, unsigned type, const void* ind
     }
     GameProgram& gp = gi->second;
     GLuint prog = g_cur_game_program;
+    bool entity_kind = gp.kind == kKEntity || gp.kind == kKTerrainEntity || gp.kind == kKGlint;
+    if (g_shadow_only && (!entity_kind || g_f.hand || !g_pack || !g_pack->shadow.present)) return true;
     // the matrices of this draw
     float wv[16], pj[16], wvp[16], org[4] = {0, 0, 0, 1};
     bool chunk = gp.u_origin >= 0 && gp.u_worldview >= 0 && gp.u_proj >= 0;
@@ -3922,6 +3935,7 @@ bool on_draw(unsigned mode, int first, int count, unsigned type, const void* ind
     }
     Program* pp = gbuffers_program(stage, prog, gp);
     if (!pp) {  // no program: the game's, into colortex0
+        if (g_shadow_only) return true;
         GLenum db = kColorAttachment0;
         glDrawBuffers_(1, &db);
         if (g_f.hand) glDepthRange(0, 0.1 * g_vs.hand_depth);  // (Hand Depth)
@@ -4101,8 +4115,8 @@ bool on_draw(unsigned mode, int first, int count, unsigned type, const void* ind
     }
     if (g_f.hand) glDepthRange(0, 0.1 * g_vs.hand_depth);  // (Hand Depth)
     // the camera's entity marked in the stencil (then the draws in front of it unmark it)
-    bool cam_entity = (gp.kind == kKEntity || gp.kind == kKTerrainEntity || gp.kind == kKGlint) && !g_f.hand && g_draw_cam_entity.load();
-    bool stencil_mark = cam_entity || g_f.cam_marked;
+    bool cam_entity = entity_kind && !g_f.hand && g_draw_cam_entity.load() && !g_shadow_only;
+    bool stencil_mark = (cam_entity || g_f.cam_marked) && !g_shadow_only;
     if (stencil_mark) {
         glPushAttrib(GL_STENCIL_BUFFER_BIT);
         mark_camera_entity(cam_entity);
@@ -4135,6 +4149,8 @@ bool on_draw(unsigned mode, int first, int count, unsigned type, const void* ind
         wd.atlas = bound_texture(tex0_unit);
         wd.lightmap = bound_texture(tex1_unit);
         if (wd.tex0.buffer && wd.pos.buffer) g_water_draws.push_back(wd);
+    } else if (g_shadow_only) {
+        // (the shadow alone: not drawn here)
     } else if (elements) {
         glDrawElements(mode, count, type, indices);
     } else {
@@ -4146,7 +4162,7 @@ bool on_draw(unsigned mode, int first, int count, unsigned type, const void* ind
     // the enchantment's glint: the game draws it in the same pass (the item's texture + the glint texture, TEXTURE_1,
     // its two layers moving: UV_OFFSET, UV_ROTATION, GLINT_UV_SCALE); Java draws it after the item, with
     // gbuffers_armor_glint: the glint texture, the layers by the texture matrix, blended GL_SRC_COLOR, GL_ONE
-    if (gp.kind == kKGlint) {
+    if (gp.kind == kKGlint && !g_shadow_only) {
         Program* gl = gbuffers_program(kArmorGlint, prog, gp);
         if (gl) {
             float off[4] = {0, 0, 0, 0}, rot[4] = {0, 0, 0, 0}, sc[4] = {1, 1, 0, 0}, col[4] = {1, 1, 1, 1}, tile[4] = {1, 1, 1, 1};
@@ -4204,8 +4220,7 @@ bool on_draw(unsigned mode, int first, int count, unsigned type, const void* ind
     }
     if (g_f.hand) glDepthRange(0, 1);
     // entities cast the pack's shadows: drawn into the shadow map now (their buffers may change later in the frame)
-    if ((gp.kind == kKEntity || gp.kind == kKTerrainEntity || gp.kind == kKGlint) && !g_f.hand && g_f.terrain_seen && g_pack->shadow.present &&
-        g_t.shadow_fbo) {
+    if (entity_kind && !g_f.hand && g_f.terrain_seen && g_pack->shadow.present && g_t.shadow_fbo && g_shadow_cast.load() != 1) {
         if (Program* sp = shadow_program(prog, gp)) {
             glPushAttrib(GL_ENABLE_BIT | GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT | GL_VIEWPORT_BIT | GL_POLYGON_BIT);
             glBindFramebuffer_(kFramebuffer, g_t.shadow_fbo);
@@ -4397,6 +4412,7 @@ void on_light_color(int block, int sky, const float color[4]) {
 }
 
 void set_draw_entity(bool camera_entity) { g_draw_cam_entity = camera_entity; }
+void set_shadow_cast(int mode) { g_shadow_cast = mode >= 0 && mode <= 2 ? mode : 0; }
 
 void set_camera(float x, float y, float z, int eye) {
     g_eye = eye;

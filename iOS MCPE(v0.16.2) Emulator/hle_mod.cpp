@@ -1,6 +1,7 @@
 // Services for mods (guest dylibs loaded from <data>/mods, see guest/include/emu/mod.h).
 #include "hle.h"
 #include "macho.h"
+#include "shaderpack.h"
 #include "vmem.h"
 
 #include <algorithm>
@@ -354,3 +355,6 @@ HLE_FUNC(emu_pack_indices, void, (u8* dst, int size, const uint32_t* src, u64 co
         for (u64 i = 0; i < count; i++) dst[i] = (u8)src[i];
     }
 }
+
+// how the entity draws that follow cast the shader pack's shadows (shaderpack::set_shadow_cast)
+HLE_FUNC(emu_shadow_cast, void, (int mode)) { shaderpack::set_shadow_cast(mode); }

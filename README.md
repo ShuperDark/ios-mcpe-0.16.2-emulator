@@ -76,7 +76,9 @@ git clone <このリポジトリの URL> "iOS MCPE(v0.16.2) Emulator"
 - スタートアップ プロジェクトは最初から `CMakeTarget`（`iOSMCPE-Emulator.exe`）なので、構成（`Debug` / `Release`）を選んで F5 でデバッグできます
 - ゲスト用ライブラリのビルドとコピーも、ソリューションのビルドに含まれています
 - できた exe：`out\build\vs-solution\iOS MCPE(v0.16.2) Emulator\Debug\iOSMCPE-Emulator.exe`（Release は `Release\`）
-- コマンドライン引数は、ソリューション エクスプローラーで `CMakeTarget` を右クリック →「プロパティ → デバッグ → コマンド引数」に書きます
+- コマンドライン引数は、ソリューション エクスプローラーで `CMakeTarget` を右クリック →「プロパティ → デバッグ → コマンド引数」に、
+  環境変数は同じ画面の「環境」に `名前=値` の形で書きます（構成を「すべての構成」にすると Debug / Release の両方に入ります。
+  設定は `out\build\vs-solution\iOS MCPE(v0.16.2) Emulator\CMakeTarget.vcxproj.user` に保存され、`make_sln.bat` で作り直しても残ります）
 - `CMakeLists.txt` を変更したときは、ビルド時に自動で再生成されます（ファイルを追加したときも `CMakeLists.txt` に書けば反映されます）
 
 ### 3. ビルド・実行・デバッグ
@@ -95,11 +97,13 @@ git clone <このリポジトリの URL> "iOS MCPE(v0.16.2) Emulator"
   ルートの `CMakeLists.txt` を右クリック →「デバッグと起動の設定を追加」→ `iOSMCPE-Emulator.exe` を選び、作られた `launch.vs.json` に書きます
 
 ```json
-      "args": [ "--data", "${env.LOCALAPPDATA}\\iOS-MCPE-0.16.2-2" ],
-      "env": { "EMU_SHOW_FPS": "1" }
+      "args": [ "--data", "${env.LOCALAPPDATA}\\iOS-MCPE-0.16.2-2",
+                "--app", "${env.LOCALAPPDATA}\\iOS-MCPE-0.16.2\\app\\Payload\\minecraftpe.app" ],
+      "env": { "EMU_NET_PORT_OFFSET": "10", "EMU_SHOW_FPS": "1" }
 ```
 
-  （Visual Studio が作った構成の中に、上の `args` / `env` を追記します）
+  （Visual Studio が作った構成の中に、上の `args` / `env` を追記します。上の例は、同じ PC で 2 台目を起動して LAN ゲームに参加する設定です。
+  構成を 2 つ書くと、スタートアップ項目で切り替えられます。「マルチプレイ（LAN）」の節を参照）
 
 - ブレークポイントが効くのはエミュレータ本体（`iOS MCPE(v0.16.2) Emulator\` の C++）だけです。
   ゲームと `guest\` のコードは arm64 として JIT で実行されるため、Visual Studio では止められません（`emulator.log` のログで確認します）
@@ -297,13 +301,26 @@ iPhone が接続している間は、`max_fps` にかかわらず 60fps にな�
   Server Name（任意の名前）、Server Address（IP アドレスまたはホスト名）、Port（既定 19132）を入力し、
   「Play」で接続（「Save」は一覧に追加するだけ）。追加したサーバーは「フレンド」タブに残り、次からはクリックで接続できます
 
-同じ PC で 2 つ起動して遊ぶ場合は、2 つ目を別のデータフォルダで起動してください（同じデータフォルダは同じ端末として扱われます）。
+同じ PC で 2 つ起動して遊ぶ（またはデバッグする）場合は、2 つ目を別のデータフォルダで起動し、ゲームが使うポートをずらしてください。
+同じデータフォルダは同じ端末として扱われ、どちらもゲームのポート（UDP 19132）を使うと通信が混ざって参加できません。
 
 ```bat
-iOSMCPE-Emulator.exe --data "%LOCALAPPDATA%\iOS-MCPE-0.16.2-2"
+set EMU_NET_PORT_OFFSET=10
+iOSMCPE-Emulator.exe --data "%LOCALAPPDATA%\iOS-MCPE-0.16.2-2" --app "%LOCALAPPDATA%\iOS-MCPE-0.16.2\app\Payload\minecraftpe.app"
 ```
 
-プレイヤー名は「設定 → プロフィール」で変えられます。Windows のファイアウォールの確認が出たら「プライベート ネットワーク」を許可してください。
+- `--app` で 1 つ目のゲーム本体（展開済み）を使うと、2 つ目のフォルダに .ipa を展開し直さずに済みます
+- `EMU_NET_PORT_OFFSET=10` で、2 つ目のゲームのポートを 19142 / 19143 にずらします（参加する側だけに付けます）
+- 2 つ目のフォルダの `mods\` には、使う Mod を自分でコピーしてください（Mod のビルドで自動でコピーされるのは 1 つ目の `mods\` だけです）
+- `clientId.txt` は 1 つ目からコピーしないでください（同じ端末として扱われます）。`controls.ini` を 1 つ目からコピーする場合は、
+  `[remote]` の `port` を変えてください（同じポートだと 2 つ目の iPhone 用の画面が使えません）
+- リポジトリの `ホスト起動.bat` / `参加者起動.bat` で、1 つ目 / 2 つ目（上の設定）を起動できます（ソリューションでビルドした Release の
+  exe、なければ `out\build\x64-release` の exe を使います）
+- ウィンドウのタイトルの末尾に、そのエミュレータのプロセス ID（`PID: 1234`）が出ます。Visual Studio の「プロセスにアタッチ」で
+  どちらのエミュレータかを見分けるのに使えます
+
+プレイヤー名は「設定 → プロフィール」で変えられます（`home\Documents\games\com.mojang\minecraftpe\options.txt` の `mp_username`）。
+Windows のファイアウォールの確認が出たら「プライベート ネットワーク」を許可してください。
 
 ### iPhone に画面を出して操作する
 
@@ -524,7 +541,8 @@ Mod 独自の入力欄を iPhone のキーボードで入力させる `emu_text_
 スキニング `emu_skin`、描く三角形の選別（裏面の除外・両面の表裏の選択）`emu_cull_triangles`、ゲームの頂点形式での書き込み
 `emu_pack_vertices` とインデックスの書き込み `emu_pack_indices`（毎フレーム数万〜十数万頂点を処理するループを、エミュレートされた
 ARM のコードではなくエミュレータ側のネイティブコードで、大きいものは複数のスレッドで実行します。古いエミュレータにはないので、
-Mod 側は `dlsym` で探し、なければ自前のループを使ってください））を使えます。
+Mod 側は `dlsym` で探し、なければ自前のループを使ってください））、シェーダーパックの影の落とし方の指定 `emu_shadow_cast`
+（続くエンティティの描画を「影を落とさずに描く」「影マップにだけ描く（影だけを落とす）」にします。見た目と影で形を変えたいときに使います）を使えます。
 
 ### Visual Studio のプロジェクト
 
@@ -549,7 +567,9 @@ Visual Studio の「新しいプロジェクトの作成」から作る場合は
 |---|---|
 | `EMU_WINDOW_SIZE=1600x900` | ウィンドウサイズ（ピクセル） |
 | `EMU_SCREENSHOT=<dir>` / `EMU_SCREENSHOT_EVERY=<秒>` / `EMU_SCREENSHOT_FROM=<秒>` | フレームを BMP で保存（FROM: 起動から何秒後に撮り始めるか） |
+| `EMU_RECORD=<file.mp4>` / `EMU_RECORD_FROM=<秒>` / `EMU_RECORD_SECONDS=<秒>` / `EMU_RECORD_FPS=<fps>` / `EMU_RECORD_WIDTH=<px>` | 画面を動画（H.264 の mp4）で録画（FROM: 起動から何秒後に始めるか、既定 0。SECONDS: 長さ、既定 20。FPS: 既定 30。WIDTH: 幅、既定 1280、0 で元の大きさ）。ffmpeg が必要です（PATH から、または `EMU_FFMPEG=<ffmpeg.exe のパス>`）。エンコードは別スレッドで、追いつかないフレームは捨てます。動画の時間はゲームの時間と同じです（遅いフレームは繰り返し） |
 | `EMU_AUTOTAP="25:640,370;90:key=E;92:keydown=W;94:keyup=W;95:mouse=100,0;96:mbutton=1,1;97:down=300,200;97.5:pos=400,200;98:up=400,200"` | 指定秒にタップ / キー / マウス入力（自動テスト用。`down` / `pos` / `up` はその位置で左ボタンを押す / ポインタを動かす / 離す：ドラッグ） |
+| `EMU_NET_PORT_OFFSET=<n>` | ゲームが使うポート（19132 / 19133）を n だけずらします（同じ PC でエミュレータを 2 つ起動して、片方からもう片方の LAN ゲームに参加するテスト用） |
 | `EMU_WATCHDOG=<秒>` | 定期的に全ゲストスレッドのレジスタ/バックトレースを出力 |
 | `EMU_TRACE_EXCEPTIONS=1` | ホスト側の first-chance 例外と直前の GL 呼び出しを出力 |
 | `EMU_LOOP_STATS=1` | メインループ/描画回数の統計 |

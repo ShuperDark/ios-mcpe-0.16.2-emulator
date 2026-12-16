@@ -16,6 +16,8 @@
 #include <tuple>
 #include <vector>
 #include <mutex>
+#include <thread>
+#include <condition_variable>
 
 namespace window {
 namespace {
@@ -30,6 +32,9 @@ int g_cw = 1280, g_ch = 720;  // client area of the window
 int g_ovr_w = 0, g_ovr_h = 0; // render size requested by remote.cpp (0 = follow the window)
 bool g_remote = false;        // a phone is connected: the PC mouse does not go to the game
 std::wstring g_title = L"Minecraft PE 0.16.2 (iOS)", g_title_suffix;
+// the window's title: the game's, the phone's address (remote.cpp), this emulator's process ID (two emulators on one PC:
+// which one to attach a debugger to)
+std::wstring titled(const std::wstring& base) { return base + g_title_suffix + L" - PID: " + std::to_wstring(GetCurrentProcessId()); }
 bool g_title_dirty = false;
 bool g_mouse_down[3];
 LARGE_INTEGER g_freq, g_t0;
@@ -54,6 +59,125 @@ double ts() {
     QueryPerformanceCounter(&t);
     return double(t.QuadPart - g_t0.QuadPart) / double(g_freq.QuadPart);
 }
+
+// debug: EMU_RECORD=<file.mp4> records the frames to a video (ffmpeg, from PATH or EMU_FFMPEG):
+// EMU_RECORD_FROM seconds after the start (default 0), for EMU_RECORD_SECONDS (default 20), at
+// EMU_RECORD_FPS frames a second (default 30), EMU_RECORD_WIDTH pixels wide (default 1280; 0:
+// the frame's own size). The frames go to ffmpeg's stdin from a thread of their own (the game
+// does not wait for the encoder; a frame is dropped when it falls behind); the video's clock is
+// the game's: a slow frame is repeated, so the video plays at the real speed.
+class Recorder {
+public:
+    void frame(int w, int h) {
+        if (done_) return;
+        static const char* path = getenv("EMU_RECORD");
+        if (!path || !*path) { done_ = true; return; }
+        double now = ts();
+        if (!started_) {
+            const char* f = getenv("EMU_RECORD_FROM");
+            if (now < (f ? atof(f) : 0.0)) return;
+            const char* s = getenv("EMU_RECORD_SECONDS");
+            const char* r = getenv("EMU_RECORD_FPS");
+            seconds_ = s ? atof(s) : 20.0;
+            fps_ = r ? (std::max)(1.0, atof(r)) : 30.0;
+            if (!start(path, w, h)) { done_ = true; return; }
+            started_ = true;
+            t0_ = now;
+        }
+        if (w != w_ || h != h_ || now - t0_ >= seconds_) { finish(); return; }  // (resized: the end)
+        int due = (int)((now - t0_) * fps_) + 1 - written_;  // frames the clock has reached
+        if (due <= 0) return;
+        std::vector<u8> px(size_t(w) * h * 4);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        written_ += due;
+        std::lock_guard lk(m_);
+        if (queue_.size() >= 6) { dropped_ += due; return; }
+        queue_.push_back({std::move(px), due});
+        cv_.notify_one();
+    }
+    ~Recorder() { finish(); }
+
+private:
+    struct Item { std::vector<u8> px; int count; };
+    bool start(const char* path, int w, int h) {
+        const char* ff = getenv("EMU_FFMPEG");
+        const char* wd = getenv("EMU_RECORD_WIDTH");
+        int ow = wd ? atoi(wd) : 1280;
+        std::string vf = "vflip";
+        if (ow > 0 && ow < w) vf += ",scale=" + std::to_string(ow) + ":-2";
+        else vf += ",scale=trunc(iw/2)*2:trunc(ih/2)*2";
+        char cmd[2048];
+        snprintf(cmd, sizeof cmd,
+                 "\"%s\" -loglevel error -y -f rawvideo -pix_fmt rgba -s %dx%d -r %g -i - -vf %s "
+                 "-c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p \"%s\"",
+                 ff ? ff : "ffmpeg", w, h, fps_, vf.c_str(), path);
+        SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+        HANDLE rd = nullptr;
+        if (!CreatePipe(&rd, &pipe_, &sa, 1 << 20)) return false;
+        SetHandleInformation(pipe_, HANDLE_FLAG_INHERIT, 0);
+        STARTUPINFOA si{sizeof si};
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = rd;
+        si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        PROCESS_INFORMATION pi{};
+        BOOL ok = CreateProcessA(nullptr, cmd, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        CloseHandle(rd);
+        if (!ok) {
+            LOGE("record: could not start ffmpeg (%lu): %s", GetLastError(), cmd);
+            CloseHandle(pipe_);
+            pipe_ = nullptr;
+            return false;
+        }
+        CloseHandle(pi.hThread);
+        proc_ = pi.hProcess;
+        w_ = w, h_ = h;
+        writer_ = std::thread([this] { run(); });
+        LOGI("record: %s (%dx%d, %g fps, %g s)", path, w, h, fps_, seconds_);
+        return true;
+    }
+    void run() {
+        for (;;) {
+            Item it;
+            {
+                std::unique_lock lk(m_);
+                cv_.wait(lk, [&] { return stop_ || !queue_.empty(); });
+                if (queue_.empty()) return;
+                it = std::move(queue_.front());
+                queue_.pop_front();
+            }
+            for (int i = 0; i < it.count; i++) {
+                DWORD n = 0;
+                if (!WriteFile(pipe_, it.px.data(), (DWORD)it.px.size(), &n, nullptr)) return;
+            }
+        }
+    }
+    void finish() {
+        if (done_) return;
+        done_ = true;
+        if (!started_) return;
+        {
+            std::lock_guard lk(m_);
+            stop_ = true;
+            cv_.notify_one();
+        }
+        if (writer_.joinable()) writer_.join();
+        CloseHandle(pipe_);  // (ffmpeg: the end of its input; it writes the file's index)
+        WaitForSingleObject(proc_, 15000);
+        CloseHandle(proc_);
+        LOGI("record: done (%d frames, %d dropped)", written_, dropped_);
+    }
+    bool started_ = false, done_ = false, stop_ = false;
+    double seconds_ = 20, fps_ = 30, t0_ = 0;
+    int w_ = 0, h_ = 0, written_ = 0, dropped_ = 0;
+    HANDLE pipe_ = nullptr, proc_ = nullptr;
+    std::thread writer_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<Item> queue_;
+};
+Recorder g_recorder;
 
 void push(Event e) {
     e.time = ts();
@@ -83,7 +207,7 @@ void apply_requests() {
     }
     if (g_title_dirty && g_hwnd) {
         g_title_dirty = false;
-        SetWindowTextW(g_hwnd, (g_title + g_title_suffix).c_str());
+        SetWindowTextW(g_hwnd, titled(g_title).c_str());
     }
     if (w < 0) return;
     bool remote = w > 0 && h > 0;
@@ -385,7 +509,7 @@ bool create(int width, int height, const char* title) {
     AdjustWindowRect(&r, style, FALSE);
     g_w = g_cw = width;
     g_h = g_ch = height;
-    g_hwnd = CreateWindowExW(0, wc.lpszClassName, widen(title).c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+    g_hwnd = CreateWindowExW(0, wc.lpszClassName, titled(widen(title)).c_str(), style, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                              r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return false;
     g_dc = GetDC(g_hwnd);
@@ -599,6 +723,7 @@ void present(u32 rb, int rb_w, int rb_h) {
             LOGI("screenshot %s", path);
         }
     }
+    g_recorder.frame(rb_w, rb_h);  // (EMU_RECORD)
     // both use a bottom-left origin: a straight (possibly scaling) blit
     pglBlitFramebuffer(0, 0, rb_w, rb_h, dx, dy, dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, rb_w == dw && rb_h == dh ? GL_NEAREST : GL_LINEAR);
     SwapBuffers(g_dc);
@@ -610,7 +735,7 @@ void present(u32 rb, int rb_w, int rb_h) {
         static const bool show_env = getenv("EMU_SHOW_FPS") != nullptr;
         static bool shown = false;
         bool show = show_env || vopts::get("ofShowFps") == 1;  // (Settings > Video > Other... > Show FPS)
-        if (shown && !show) SetWindowTextW(g_hwnd, (g_title + g_title_suffix).c_str());
+        if (shown && !show) SetWindowTextW(g_hwnd, titled(g_title).c_str());
         shown = show;
         double now = ts();
         static const bool log_long = getenv("EMU_PROFILE") != nullptr;
@@ -624,7 +749,7 @@ void present(u32 rb, int rb_w, int rb_h) {
             if (show) {
                 wchar_t t[128];
                 swprintf(t, 128, L"Minecraft PE 0.16.2 - %.1f fps (max %.1f ms)", fps, worst * 1000);
-                SetWindowTextW(g_hwnd, (t + g_title_suffix).c_str());
+                SetWindowTextW(g_hwnd, titled(t).c_str());
             }
             t0 = now;
             frames = 0;
@@ -654,7 +779,7 @@ bool zoom_held() { return g_captured && g_focused && (GetAsyncKeyState('C') & 0x
 
 void set_title(const char* t) {
     g_title = widen(t);
-    if (g_hwnd) SetWindowTextW(g_hwnd, (g_title + g_title_suffix).c_str());
+    if (g_hwnd) SetWindowTextW(g_hwnd, titled(g_title).c_str());
 }
 
 void set_title_suffix(const char* t) {

@@ -170,6 +170,10 @@ typedef struct EmuPackVertices {
 void emu_pack_vertices(const EmuPackVertices* p);
 // emu_pack_indices: count indices from src to dst as `size`-byte integers (1, 2 or 4; the low bytes).
 void emu_pack_indices(void* dst, int size, const uint32_t* src, size_t count);
+// emu_shadow_cast: how the entity draws that follow (until it is called again) cast the shader pack's shadows:
+// 0 as usual (drawn, and cast a shadow), 1 drawn without a shadow, 2 only cast a shadow (drawn into the shadow map
+// alone; without a pack with shadows nothing is drawn). Set it back to 0 after the draws. (Newer emulators only: dlsym.)
+void emu_shadow_cast(int mode);
 
 #ifdef __cplusplus
 }

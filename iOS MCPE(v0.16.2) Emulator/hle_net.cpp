@@ -149,6 +149,17 @@ HLE_FUNC(bind, int, (int fd, const u8* addr, u32 len)) {
     if (s == INVALID_SOCKET) return -1;
     sockaddr_storage ss;
     int l = to_host_sa(addr, len, &ss);
+    // debug: EMU_NET_PORT_OFFSET=<n> moves the game's own ports (19132 / 19133) by n, so a second emulator on the
+    // same PC can join the first one's LAN game (both would otherwise bind 19132)
+    static const int port_offset = getenv("EMU_NET_PORT_OFFSET") ? atoi(getenv("EMU_NET_PORT_OFFSET")) : 0;
+    if (port_offset && (ss.ss_family == AF_INET || ss.ss_family == AF_INET6)) {
+        u16& port = ss.ss_family == AF_INET ? ((sockaddr_in*)&ss)->sin_port : ((sockaddr_in6*)&ss)->sin6_port;
+        int p = ntohs(port);
+        if (p == 19132 || p == 19133) {
+            port = htons((u16)(p + port_offset));
+            LOGI("net: bind port %d -> %d (EMU_NET_PORT_OFFSET)", p, p + port_offset);
+        }
+    }
     if (::bind(s, (sockaddr*)&ss, l) != 0) { set_wsa_errno(); return -1; }
     return 0;
 }

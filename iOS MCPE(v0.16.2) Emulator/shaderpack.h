@@ -59,5 +59,9 @@ void on_light_color(int block, int sky, const float color[4]);
 // the entity whose draws follow is the camera's (the player seen in third person: not reprojected with the camera's
 // motion by the packs' motion blur / temporal filters) or not
 void set_draw_entity(bool camera_entity);
+// how the entity draws that follow cast the pack's shadows (emu_shadow_cast, mods): 0 as usual (drawn, and into the
+// shadow map), 1 drawn without casting a shadow, 2 only cast a shadow (drawn into the shadow map alone; without a pack
+// with shadows not drawn at all)
+void set_shadow_cast(int mode);
 
 }  // namespace shaderpack
