@@ -1,5 +1,6 @@
-// Java Edition's debug screen (F3, as Java 1.8.9 shows it) and, in the touch controls, the F1 / F3 / F5 / C buttons
-// to the right of the pause button.
+// Java Edition's debug screen (F3, as Java 1.8.9 shows it), F2's messages (a screenshot saved, a screen recording
+// saved) as Java's chat line and, in the touch controls, the F1 / F2 / F3 / F5 / C buttons to the right of the pause
+// button, and a mod's button (emu_overlay_button) at the top left.
 //
 // The debug screen is drawn in the HUD by the game's HudDebugOverlayRenderer (an empty renderer of the hud screen,
 // drawn every frame; hidden with the HUD by F1), with the game's font: the left column (the game's version, the frame
@@ -12,8 +13,20 @@
 // of it), added to the gameplay's touch controls next to the pause button: the same size, the same gap as between the
 // chat and pause buttons, the same transparency; their picture is gui.png's plain button (236, 64), with the key
 // written on it with the game's font (the touch controls' text, MinecraftInputRenderContext::drawText). F1 and F5 send
-// the buttons of the PC keys (button.hide_gui, button.third_person_view); F3 toggles the debug screen; C zooms while
-// held (as the PC's C: emu_touch_zoom).
+// the buttons of the PC keys (button.hide_gui, button.third_person_view); F2 is the PC's F2 (emu_shot_key: let go
+// soon, a screenshot; held, a screen recording begins / ends); F3 toggles the debug screen; C zooms while held (as the
+// PC's C: emu_touch_zoom).
+//
+// The mod's button is a touch button of the same kind, made the same way (the pause button's binding, gui.png's plain
+// button): at the top left (1% of the screen's width, 1.5% of its height), as high as the pause button and as wide as
+// its label; the plain button drawn in nine pieces (its 2 pixel borders kept, its middle stretched) so that it can be
+// wider than high, the label written as on F1 - C. Its label and whether it is shown come from the emulator
+// (emu_overlay_state: what the mod asked with emu_overlay_button); a tap is told to it (emu_overlay_tap). Mode 2 (the
+// mod's "transparent"): not drawn, still tappable; mode 0: no area (not there).
+//
+// F2's message (emu_notice) is drawn in the HUD as Java's chat draws a line: at the chat's place (the bottom left; with
+// the touch controls on the screen - our buttons drawn -, whose buttons are there, at the top left), white with its shadow on a half transparent black
+// line, the file's name underlined (Java's §n), for 10 seconds, fading out in the last one.
 //
 // MCPE 0.16.2 (iOS) - located by comparing with the Android build (which has symbols)
 #include <math.h>
@@ -34,9 +47,14 @@ void emu_dbg_toggle(void);
 int emu_dbg_fps(void);
 int emu_dbg_info(char* out, uint64_t n);
 void emu_touch_zoom(int on);
+void emu_shot_key(int down);
+void emu_hud_seen(void);
+int emu_notice(char* out, uint64_t n, double* age, int* touch);
 void emu_dbg_screen(int* w, int* h);
 double emu_time(void);
 int emu_mod_count(void);
+int emu_overlay_state(char* out, uint64_t n);
+void emu_overlay_tap(void);
 }
 
 namespace {
@@ -234,8 +252,16 @@ void collect(void* client, std::vector<std::string>& left, std::vector<std::stri
 
 using HudRenderFn = void (*)(void*, void*, void*, int, Rect*);
 uint64_t o_hud_debug;
+void draw_notice(void* client, Rect* area);
+double g_touch_drawn = -1;  // when our touch buttons were last drawn (the touch controls are on the screen)
+double g_mod_drawn = -1;    // when the mod's button was last drawn, and its bottom (pixels)
+float g_mod_bottom = 0;
+void* g_font = nullptr;  // the game's font (the mod's button's width)
 void h_hud_debug(void* self, void* client, void* control, int pass, Rect* area) {
     fn<HudRenderFn>(o_hud_debug)(self, client, control, pass, area);
+    emu_hud_seen();  // (in a world: F2 works)
+    if (client && !g_font) g_font = fn<void* (*)(void*)>(kClientGetFont)(client);
+    if (client && area) draw_notice(client, area);
     if (!emu_dbg_shown() || !client || !area) return;
     void* font = fn<void* (*)(void*)>(kClientGetFont)(client);
     if (!font) return;
@@ -287,6 +313,59 @@ void h_hud_debug(void* self, void* client, void* control, int pass, Rect* area) 
     for (auto& it : items) fn<DrawFn>(kFontDraw)(font, it.s, &text, false, nullptr, -1, it.x, it.y);
 }
 
+// ============================================================================ F2's message
+// Java's GuiNewChat: the line's alpha (1 - age / 10 s) * 10, clamped, squared; the line 9 high on a black rectangle of
+// half that alpha, 320 wide (or the screen's width), its text from x = 2 with its shadow; the newest line's bottom 28
+// above the screen's (the chat at height - 48, moved down by 20). Underlined: a line one pixel high under the text
+// (and under its shadow), as Java's font draws it.
+void draw_notice(void* client, Rect* area) {
+    char buf[512];
+    double age = 0;
+    int touch = 0;
+    if (emu_notice(buf, sizeof buf, &age, &touch) <= 0 || age < 0 || age >= 10.0) return;
+    if (g_touch_drawn >= 0 && emu_time() - g_touch_drawn < 0.5) touch = 1;
+    float a = (float)((1.0 - age / 10.0) * 10.0);
+    a = a < 0 ? 0 : a > 1 ? 1 : a;
+    a *= a;
+    if (a < 0.02f) return;
+    void* font = fn<void* (*)(void*)>(kClientGetFont)(client);
+    if (!font) return;
+    // the parts: before the name, the name (underlined), after it
+    std::string all = buf, pre, name, post;
+    size_t u0 = all.find('\x01'), u1 = all.find('\x02');
+    if (u0 != std::string::npos && u1 != std::string::npos && u1 > u0) {
+        pre = all.substr(0, u0), name = all.substr(u0 + 1, u1 - u0 - 1), post = all.substr(u1 + 1);
+    } else {
+        pre = all;
+    }
+    using LenFn = int (*)(void*, const std::string*, bool, float);
+    using FillFn = void (*)(void*, const Color*, float, float, float, float);
+    using DrawFn = void (*)(void*, const std::string*, const Color*, bool, void*, int, float, float);
+    auto width = [&](const std::string& t) { return t.empty() ? 0.0f : (float)fn<LenFn>(kFontLineLength)(font, &t, false, 1.0f); };
+    int px_w = 0, px_h = 0;
+    emu_dbg_screen(&px_w, &px_h);
+    float scale = fn<float (*)()>(kGuiScale)();
+    float sw = scale > 0 ? (float)px_w / scale : area->x1 - area->x0, sh = scale > 0 ? (float)px_h / scale : area->y1 - area->y0;
+    float wpre = width(pre), wname = width(name), wpost = width(post);
+    float chat_w = sw - 4 < 320 ? sw - 4 : 320;
+    if (chat_w < wpre + wname + wpost + 4 || touch) chat_w = wpre + wname + wpost + 4;  // (touch: not under the buttons)
+    float bottom = touch ? 2.0f + 9.0f : sh - 28.0f, top = bottom - 9.0f, x = 2.0f, y = top + 1.0f;
+    if (touch && g_mod_drawn >= 0 && emu_time() - g_mod_drawn < 0.5 && scale > 0) {  // (under the mod's button)
+        bottom = g_mod_bottom / scale + 2.0f + 9.0f, top = bottom - 9.0f, y = top + 1.0f;
+    }
+    const Color bg{0, 0, 0, a * 0.5f}, white{1, 1, 1, a}, shadow{0.25f, 0.25f, 0.25f, a};
+    fn<FillFn>(kFill)(nullptr, &bg, 0.0f, top, chat_w + 4.0f, bottom);
+    float nx = x + wpre;
+    if (!name.empty()) {  // the underline (Java: from the text's bottom, one pixel; the shadow's one pixel further)
+        fn<FillFn>(kFill)(nullptr, &shadow, nx + 1.0f, y + 9.0f, nx + wname + 1.0f, y + 10.0f);
+        fn<FillFn>(kFill)(nullptr, &white, nx, y + 8.0f, nx + wname, y + 9.0f);
+    }
+    std::string parts[3] = {pre, name, post};
+    float xs[3] = {x, nx, nx + wname};
+    for (int i = 0; i < 3; i++)
+        if (!parts[i].empty()) fn<DrawFn>(kFontDraw)(font, &parts[i], &white, true, nullptr, -1, xs[i], y);
+}
+
 // ============================================================================ the touch buttons
 // TouchGlyphButtonBinding (136 bytes): the button, its area binding, its condition binding, then the colours, the
 // picture's place in gui.png (u, v, width, height) and the rest (copied from the pause button)
@@ -310,9 +389,11 @@ struct Button {
 };
 const Button kButtons[] = {
     {"button.hide_gui", "binding.area.emu_touch_1", "F1", false},
-    {"button.emu_debug", "binding.area.emu_touch_2", "F3", false},
-    {"button.third_person_view", "binding.area.emu_touch_3", "F5", false},
-    {"button.emu_zoom", "binding.area.emu_touch_4", "C", true},
+    {"button.emu_shot", "binding.area.emu_touch_2", "F2", true},  // (held: told when it is let go, as the key)
+    {"button.emu_debug", "binding.area.emu_touch_3", "F3", false},
+    {"button.third_person_view", "binding.area.emu_touch_4", "F5", false},
+    {"button.emu_zoom", "binding.area.emu_touch_5", "C", true},
+    {"button.emu_mod", "binding.area.emu_mod", nullptr, false},  // the mod's button (its label: the mod's)
 };
 
 // the gameplay's touch controls (MinecraftInputMappingFactory): the pause and chat buttons are added to each mapping
@@ -332,7 +413,7 @@ void emu_after_touch_mapping(uint8_t* mapping) {
     for (auto& g : glyphs)
         if (g.name == "button.pause") pause = &g;
     if (!pause) {
-        emu_log("touch buttons: no pause button in the touch controls; F1 / F3 / F5 / C not added");
+        emu_log("touch buttons: no pause button in the touch controls; F1 / F2 / F3 / F5 / C and the mod's button not added");
         return;
     }
     for (auto& g : glyphs)
@@ -348,7 +429,7 @@ void emu_after_touch_mapping(uint8_t* mapping) {
         glyphs.push_back(g);
     }
     static int logged = 0;
-    if (!logged++) emu_log("touch buttons: F1 / F3 / F5 / C added next to the pause button");
+    if (!logged++) emu_log("touch buttons: F1 / F2 / F3 / F5 / C added next to the pause button, the mod's button at the top left");
 }
 // the boat's mapping (the original keeps x8, the mapping)
 __attribute__((naked)) void emu_hook_touch_mapping() {
@@ -382,7 +463,33 @@ constexpr int kFactoryPause = 0x100, kFactoryChat = 0x110;
 using AreaFn = std::function<Rect()>;
 using GetAreaFn = AreaFn (*)(void*, const std::string&);
 uint64_t o_area;
+int mod_button(std::string& label) {  // the mod's button: its mode (0: not there) and label
+    char buf[256];
+    int mode = emu_overlay_state(buf, sizeof buf);
+    label = buf;
+    return label.empty() ? 0 : mode;
+}
 AreaFn h_area(void* factory, const std::string& name) {
+    if (name == "binding.area.emu_mod") {  // the top left; as high as the pause button, as wide as the label
+        char* f = (char*)factory;
+        return [f]() -> Rect {
+            std::string label;
+            if (!mod_button(label)) return Rect{0, 0, 0, 0};
+            int sw = 0, sh = 0;
+            emu_dbg_screen(&sw, &sh);
+            float scale = fn<float (*)()>(kGuiScale)();
+            if (scale <= 0) scale = 1;
+            Rect p = at<Rect>(f, kFactoryPause);
+            float h = p.y1 - p.y0;
+            if (!(h > 0)) h = 20.0f * scale;
+            using LenFn = int (*)(void*, const std::string*, bool, float);
+            float tw = g_font ? (float)fn<LenFn>(kFontLineLength)(g_font, &label, false, 1.0f) * scale : (float)label.size() * 4.0f * scale;
+            float pad = h - 8.0f * scale;  // (the label as far from the sides as from the top and the bottom)
+            if (pad < 8.0f * scale) pad = 8.0f * scale;
+            float x0 = (float)sw * 0.01f, y0 = (float)sh * 0.015f;
+            return Rect{x0, x0 + tw + pad, y0, y0 + h};
+        };
+    }
     static const std::string prefix = "binding.area.emu_touch_";
     if (name.size() == prefix.size() + 1 && name.compare(0, prefix.size(), prefix) == 0) {
         int k = name.back() - '0';
@@ -413,8 +520,11 @@ void h_register_handlers(void* mih) {
     void* input = at<void*>(mih, 64);
     if (!input) return;
     on_button(input, kRegisterButtonDown, "button.emu_debug", [] { emu_dbg_toggle(); });
+    on_button(input, kRegisterButtonDown, "button.emu_shot", [] { emu_shot_key(1); });
+    on_button(input, kRegisterButtonUp, "button.emu_shot", [] { emu_shot_key(0); });
     on_button(input, kRegisterButtonDown, "button.emu_zoom", [] { emu_touch_zoom(1); });
     on_button(input, kRegisterButtonUp, "button.emu_zoom", [] { emu_touch_zoom(0); });
+    on_button(input, kRegisterButtonDown, "button.emu_mod", [] { emu_overlay_tap(); });
 }
 
 // TouchGlyphButtonControl::render(InputRenderContext&): after the picture, the key's name on our buttons, with the
@@ -423,8 +533,46 @@ void h_register_handlers(void* mih) {
 constexpr uint64_t kGlyphRender = 0x100023EE0;
 constexpr uint64_t kRectScale = 0x1000233B8;  // RectangleArea::scale(float) (around its centre)
 constexpr int kCtlArea = 8, kCtlVisible = 72, kCtlU = 140, kCtlV = 144, kCtlW = 148, kCtlName = 176, kCtlScale = 200;
+constexpr int kCtlPressed = 106, kCtlColor = 108, kCtlPressedColor = 124;
+constexpr int kPlainW = 18, kPlainBorder = 2;  // gui.png's plain button: 18 x 18, its borders 2 pixels
+constexpr int kCtxSetColor = 2, kCtxDrawRect = 3, kCtxDrawText = 5;  // InputRenderContext's virtual functions
 uint64_t o_glyph_render;
+// the mod's button: the plain button in nine pieces (TouchGlyphButtonControl::render draws its picture in one), the
+// colour as the game chooses it (pressed or not), then the label
+void draw_mod_button(char* ctl, void* ctx) {
+    std::string label;
+    if (mod_button(label) != 1) return;  // (2: transparent - still tappable -; 0: not there)
+    auto& visible = at<std::function<bool()>>(ctl, kCtlVisible);
+    auto& area = at<std::function<Rect()>>(ctl, kCtlArea);
+    if (!visible || !visible() || !area) return;
+    Rect r = area();
+    if ((r.x1 - r.x0) * (r.y1 - r.y0) <= 0) return;
+    r = fn<Rect (*)(const Rect*, float)>(kRectScale)(&r, at<float>(ctl, kCtlScale));
+    uint64_t* vt = *reinterpret_cast<uint64_t**>(ctx);
+    const Color* color = (const Color*)(ctl + (at<uint8_t>(ctl, kCtlPressed) == 1 ? kCtlColor : kCtlPressedColor));
+    fn<void (*)(void*, const Color*)>(vt[kCtxSetColor])(ctx, color);
+    float b = (r.y1 - r.y0) * kPlainBorder / kPlainW;
+    if (b > (r.x1 - r.x0) / 2) b = (r.x1 - r.x0) / 2;
+    const float dx[4] = {r.x0, r.x0 + b, r.x1 - b, r.x1}, dy[4] = {r.y0, r.y0 + b, r.y1 - b, r.y1};
+    const int su[3] = {kPlainU, kPlainU + kPlainBorder, kPlainU + kPlainW - kPlainBorder};
+    const int sv[3] = {kPlainV, kPlainV + kPlainBorder, kPlainV + kPlainW - kPlainBorder};
+    const int sn[3] = {kPlainBorder, kPlainW - 2 * kPlainBorder, kPlainBorder};
+    using DrawRectFn = void (*)(void*, const Rect*, int, int, int, int);
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            Rect d{dx[i], dx[i + 1], dy[j], dy[j + 1]};
+            fn<DrawRectFn>(vt[kCtxDrawRect])(ctx, &d, su[i], sv[j], sn[i], sn[j]);
+        }
+    g_mod_drawn = emu_time();
+    g_mod_bottom = r.y1;
+    using DrawTextFn = void (*)(void*, const Rect*, const std::string*);
+    fn<DrawTextFn>(vt[kCtxDrawText])(ctx, &r, &label);
+}
 void h_glyph_render(char* ctl, void* ctx) {
+    if (at<int>(ctl, kCtlU) == kPlainU && at<int>(ctl, kCtlV) == kPlainV && at<std::string>(ctl, kCtlName) == "button.emu_mod") {
+        draw_mod_button(ctl, ctx);
+        return;
+    }
     fn<void (*)(char*, void*)>(o_glyph_render)(ctl, ctx);
     if (at<int>(ctl, kCtlU) != kPlainU || at<int>(ctl, kCtlV) != kPlainV || at<int>(ctl, kCtlW) == 0) return;
     const std::string& name = at<std::string>(ctl, kCtlName);
@@ -437,10 +585,11 @@ void h_glyph_render(char* ctl, void* ctx) {
     if (!visible || !visible() || !area) return;
     Rect r = area();
     if ((r.x1 - r.x0) * (r.y1 - r.y0) <= 0) return;
+    g_touch_drawn = emu_time();
     r = fn<Rect (*)(const Rect*, float)>(kRectScale)(&r, at<float>(ctl, kCtlScale));
     std::string text = label;
     using DrawTextFn = void (*)(void*, const Rect*, const std::string*);
-    fn<DrawTextFn>((*reinterpret_cast<uint64_t**>(ctx))[5])(ctx, &r, &text);  // InputRenderContext::drawText
+    fn<DrawTextFn>((*reinterpret_cast<uint64_t**>(ctx))[kCtxDrawText])(ctx, &r, &text);  // InputRenderContext::drawText
 }
 
 __attribute__((constructor)) void init() {
@@ -451,7 +600,7 @@ __attribute__((constructor)) void init() {
         emu_hook(kGetAreaBinding, (uint64_t)&h_area, &o_area) != 0 ||
         emu_hook(kRegisterInputHandlers, (uint64_t)&h_register_handlers, &o_register_handlers) != 0 ||
         emu_hook(kGlyphRender, (uint64_t)&h_glyph_render, &o_glyph_render) != 0)
-        emu_log("touch buttons: not hooked (no F1 / F3 / F5 / C buttons)");
+        emu_log("touch buttons: not hooked (no F1 / F2 / F3 / F5 / C buttons)");
 }
 
 }  // namespace

@@ -87,21 +87,13 @@ void pick_finish(std::vector<u8>* data, const std::string* name = nullptr) {
     }
     LOGI("remote: image picker %s", g_pick_state == 2 ? "returned an image" : "cancelled");
 }
-// a mod's button on the phone's screen (left edge): 0 hidden, 1 shown, 2 transparent
+// a mod's button among the game's touch controls (top left): 0 hidden, 1 shown, 2 transparent
 std::mutex g_overlay_lock;
 int g_overlay_mode = 0;
 std::string g_overlay_label;
 std::atomic<int> g_overlay_taps{0};
 std::string g_phone_pick_name;  // network thread: the name the phone sent before a picked file
 bool read_whole(const std::wstring& path, std::vector<u8>& out, size_t limit);
-// the game's font files the phone may ask for: default8.png, glyph_XX.png (XX: two hex digits)
-bool font_file_name(const std::string& n) {
-    if (n == "default8.png") return true;
-    if (n.size() != 12 || n.compare(0, 6, "glyph_") != 0 || n.compare(8, 4, ".png") != 0) return false;
-    for (int i = 6; i < 8; i++)
-        if (!isxdigit((unsigned char)n[i]) || islower((unsigned char)n[i])) return false;
-    return true;
-}
 bool g_touch_down[10];               // network thread only
 bool g_mode_tap_done = false;        // network thread only
 
@@ -163,14 +155,6 @@ bool ws_send(u8 opcode, const void* p, size_t n) {
     return true;
 }
 bool ws_text(const std::string& s) { return ws_send(1, s.data(), s.size()); }
-void send_overlay() {
-    std::string m;
-    {
-        std::lock_guard lk(g_overlay_lock);
-        m = "ob " + std::to_string(g_overlay_mode) + " " + g_overlay_label;
-    }
-    ws_text(m);
-}
 
 // The LAN address (adapter with the default route) and, when the iPhone shares its
 // connection over USB (Personal Hotspot), the address of that USB network adapter.
@@ -370,7 +354,6 @@ void handle_message(const std::string& m) {
     if (m == "e") { put_char('\r'); return; }
     if (m == "pc") { pick_finish(nullptr); return; }
     if (m.rfind("pn ", 0) == 0) { g_phone_pick_name = m.substr(3); return; }  // the name of the file that follows
-    if (m == "ob") { g_overlay_taps++; return; }                              // the mod's button was tapped
     if (sscanf(m.c_str(), "b %d", &id) == 1) {
         for (int i = 0; i < std::min(id, 1000); i++) put_char(8);
         return;
@@ -569,7 +552,6 @@ bool handle_http(SOCKET s, const std::string& req, bool usb) {
         g_connected = true;
         g_usb_peer = usb;
         ws_text(kb_state());
-        send_overlay();
         window::set_title_suffix(connected_title().c_str());
         LOGI("remote: phone connected (%s)", usb ? "USB" : "network");
         return true;
@@ -586,33 +568,6 @@ bool handle_http(SOCKET s, const std::string& req, bool usb) {
             status = "500 Internal Server Error";
             body = "remote.html was not found next to the emulator";
             type = "text/plain; charset=utf-8";
-        }
-    } else if (path == "/gui/ButtonWithBorder.png" || path == "/gui/ButtonWithBorderPressed.png") {
-        // the game's own button textures (the mods' buttons on the phone look like the game's)
-        std::wstring file = widen(vfs::host_bundle_dir()) + L"\\data\\resourcepacks\\vanilla\\client\\textures\\gui\\newgui\\" +
-                            widen(path.substr(5));
-        std::vector<u8> png;
-        if (read_whole(file, png, 1u << 20)) {
-            body.assign(png.begin(), png.end());
-            type = "image/png";
-        } else {
-            status = "404 Not Found";
-            body = "not found";
-            type = "text/plain";
-        }
-    } else if (path.rfind("/font/", 0) == 0 && font_file_name(path.substr(6))) {
-        // the game's bitmap font (the mods' buttons on the phone write with it): the Japanese pages first (the game
-        // uses them in Japanese; they have the kana and kanji), else the default ones
-        std::wstring base = widen(vfs::host_bundle_dir()) + L"\\data\\resourcepacks\\vanilla\\client\\";
-        std::vector<u8> png;
-        if (read_whole(base + L"texts\\ja_JP\\font\\" + widen(path.substr(6)), png, 1u << 20) ||
-            read_whole(base + L"font\\" + widen(path.substr(6)), png, 1u << 20)) {
-            body.assign(png.begin(), png.end());
-            type = "image/png";
-        } else {
-            status = "404 Not Found";
-            body = "not found";
-            type = "text/plain";
         }
     } else if (path == "/manifest.webmanifest") {
         body = kManifest;
@@ -1417,15 +1372,19 @@ std::string pick_image_name() {
 }
 
 void set_overlay_button(int mode, const std::string& label) {
-    {
-        std::lock_guard lk(g_overlay_lock);
-        if (mode == g_overlay_mode && label == g_overlay_label) return;
-        g_overlay_mode = mode;
-        g_overlay_label = label;
-    }
-    if (g_connected) send_overlay();
+    std::lock_guard lk(g_overlay_lock);
+    g_overlay_mode = mode;
+    g_overlay_label = label;
 }
 
 int overlay_taps() { return g_overlay_taps.exchange(0); }
+
+int overlay_state(std::string& label) {
+    std::lock_guard lk(g_overlay_lock);
+    label = g_overlay_label;
+    return g_overlay_mode;
+}
+
+void overlay_tap() { g_overlay_taps++; }
 
 }  // namespace remote

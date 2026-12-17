@@ -36,6 +36,7 @@ const Action kActions[] = {
     {"sprint", "button.sprint"},       {"attack", "button.destroy_or_attack"},
     {"use", "button.build_or_interact"},
     {"inventory", "button.inventory"}, {"chat", "button.chat"},
+    {"command", "button.console"},  // the chat opened with "/" typed (MinecraftClient::handleConsoleButtonRelease)
     {"drop", "button.drop"},           {"perspective", "button.third_person_view"},
     {"hide_gui", "button.hide_gui"},
     {"hotbar1", "button.slot1"}, {"hotbar2", "button.slot2"}, {"hotbar3", "button.slot3"},
@@ -69,6 +70,8 @@ const char kDefaultFile[] =
     "use         = MouseRight\n"
     "inventory   = E\n"
     "chat        = T\n"
+    "; チャットを「/」が入力された状態で開く\n"
+    "command     = Slash\n"
     "drop        = Q\n"
     "perspective = F5\n"
     "hide_gui    = F1\n"
@@ -180,6 +183,7 @@ void parse(const std::string& text) {
     std::string section;
     size_t pos = 0;
     int line_no = 0;
+    bool command_given = false;  // (a file from before "command" was added: it gets the default key)
     while (pos <= text.size()) {
         size_t e = text.find('\n', pos);
         if (e == std::string::npos) e = text.size();
@@ -224,6 +228,7 @@ void parse(const std::string& text) {
         if (section != "controls") continue;
         const char* b = button_for(key);
         std::string button = b ? std::string(b) : lower(key);
+        if (button == "button.console") command_given = true;
         if (button.empty()) {
             LOGW("controls.ini:%d: unknown action '%s'", line_no, key.c_str());
             continue;
@@ -241,6 +246,7 @@ void parse(const std::string& text) {
             else kb.push_back({button, code});
         }
     }
+    if (!command_given) kb.push_back({"button.console", VK_OEM_2});
     g_keyboard = std::move(kb);
     g_mouse = std::move(ms);
     g_sensitivity = sens;

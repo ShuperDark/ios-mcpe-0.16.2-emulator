@@ -65,9 +65,10 @@ void emu_pick_motion_begin(void);
 // Call it after emu_pick_image_poll returned 1.
 int emu_pick_name(char* out, size_t n);
 
-// A button on the screen of the phone connected to the remote screen, at the left edge of the
-// game, drawn with the game's button texture: mode 0 hidden, 1 shown, 2 transparent (still
-// tappable). emu_overlay_taps returns how many times it was tapped since the last call.
+// A button among the game's touch controls (the phone connected to the remote screen), at the top
+// left of the game, drawn by the game as its touch buttons (as the emulator's F1 - C buttons):
+// mode 0 hidden, 1 shown, 2 transparent (still tappable). emu_overlay_taps returns how many times
+// it was tapped since the last call.
 void emu_overlay_button(int mode, const char* label);
 int emu_overlay_taps(void);
 

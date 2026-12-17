@@ -43,9 +43,12 @@ void pick_image_take(void* out);
 void pick_image_cancel();  // closes the picker that is still open (its answer is dropped)
 std::string pick_image_name();  // the name of the picked file (UTF-8, without its folder; may be empty)
 
-// A mod's button on the phone's screen, at its left edge, drawn with the game's button texture:
-// mode 0 hidden, 1 shown, 2 transparent (still tappable). overlay_taps: the taps since the last call.
+// A mod's button (emu_overlay_button), drawn by the game among its touch controls (guest EmuShaders: debug_screen.cpp):
+// mode 0 hidden, 1 shown, 2 transparent (still tappable). overlay_taps: the taps since the last call; overlay_state:
+// the mode and the label; overlay_tap: the button was tapped.
 void set_overlay_button(int mode, const std::string& label);
 int overlay_taps();
+int overlay_state(std::string& label);
+void overlay_tap();
 
 }  // namespace remote

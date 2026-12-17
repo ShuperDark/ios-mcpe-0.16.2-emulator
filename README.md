@@ -19,7 +19,8 @@ iOS 全体ではなく、ゲームが使う部分だけを実装しています�
 | iPhone への画面出力 | 内蔵の HTTP / WebSocket サーバー（`remote.cpp`）から Safari に JPEG の映像と PCM の音声を送り、タッチと文字入力を受け取る |
 | Mod | `mods\*.dylib`（arm64）をゲームと一緒に読み込み、関数フックなどの API（`hle_mod.cpp`）を提供 |
 | シェーダー | Java 版のシェーダーパック（OptiFine 形式の .zip）を OpenGL の層で動かす（`shaderpack.cpp`）。設定画面の選択肢と OptiFine 風のビデオ設定の画面は `guest/EmuShaders`、その値は `vopts.cpp` |
-| デバッグ画面・タッチ操作のボタン | Java 版の F3 画面と、タッチ操作の F1・F3・F5・C ボタン（`guest/EmuShaders/debug_screen.cpp`。ゲームの HUD とタッチ操作に追加） |
+| デバッグ画面・タッチ操作のボタン | Java 版の F3 画面、F2 のメッセージと、タッチ操作の F1・F2・F3・F5・C ボタンと Mod のボタン（`guest/EmuShaders/debug_screen.cpp`。ゲームの HUD とタッチ操作に追加） |
+| スクリーンショット・画面録画 | F2 で PNG、F2 長押しで MP4（`window.cpp`。データフォルダの `screenshots`） |
 
 `guest/` 以下は zig 同梱の clang で arm64 Mach-O にビルドされ、エミュレータがゲームと一緒にロードします。
 ホスト ↔ ゲストの橋渡しは `svc #n` スタブ（`hle.h` の `HLE_FUNC` マクロ）です。
@@ -180,6 +181,7 @@ Boost（Boost Software License 1.0）、zlib（zlib License）、minimp3（CC0�
 |---|---|
 | `controls.ini` | **キー設定・マウス感度・フルスクリーン・フレームレート・画面の種類・iPhone への画面出力**（「キー設定」の節を参照） |
 | `emulator.log` | ログ（起動のたびに作り直し） |
+| `screenshots\` | F2 のスクリーンショット（`.png`）と F2 長押しの画面録画（`.mp4`）（起動時に作られます） |
 | `mods\` | Mod（`*.dylib`。「Mod の作り方」の節を参照。無ければ作ってください） |
 | `shaders\` | **シェーダーパック**（Java 版の `.zip`。起動時に自動で作られます。「シェーダー（影 Mod）」の節を参照） |
 | `shaders.txt` | 使っているシェーダーパック（設定画面で選ぶと書き換わります） |
@@ -221,9 +223,12 @@ Boost（Boost Software License 1.0）、zlib（zlib License）、minimp3（CC0�
 | Ctrl | ダッシュ |
 | E | インベントリを開く / 閉じる（E や右クリックで開いたチェスト・作業台なども E で閉じる） |
 | T | チャット（Enter で送信、Esc で閉じる） |
+| / | 「/」が入力された状態でチャットを開く（コマンドの入力。コマンドの一覧も出ます） |
 | Q | アイテムを捨てる |
 | 1〜9 | ホットバーのスロット選択 |
 | F1 | GUI の表示 / 非表示 |
+| F2 | スクリーンショット（Java 版と同じく `screenshots` フォルダに `2026-12-17_15.20.33.png` のような名前で保存し、「スクリーンショットをファイル名〜.pngとして保存しました」と出ます） |
+| F2（長押し） | 画面録画の開始 / 終了（エミュレータ独自。0.6 秒押し続けると始まり、もう一度長押しで終わります。録画中はウィンドウのタイトルに「● 録画中」と出ます。`screenshots` フォルダに `.mp4`（映像は H.264、ゲーム内の音声は AAC。Mod の音も入ります）で保存し、「画面録画をファイル名〜.mp4として保存しました」と出ます。ffmpeg が必要です） |
 | F3 | デバッグ画面の表示 / 非表示（Java 版 1.8.9 と同じ画面。下の「デバッグ画面（F3）」の節を参照） |
 | F5 | 視点切り替え |
 | C（押している間） | ズーム（OptiFine と同じく視野角を 1/4 にし、カメラの動きをなめらかにします。手に持ったアイテムは拡大しません） |
@@ -269,7 +274,8 @@ fps         = 60           ; 送るフレームレートの上限
 pc_audio    = false        ; iPhone 接続中も PC から音を出す (false = 音は iPhone だけ)
 ```
 
-- 動作名: forward, back, left, right, jump, sneak, sprint, attack, use, inventory, chat, drop, perspective, hide_gui, hotbar1〜hotbar9
+- 動作名: forward, back, left, right, jump, sneak, sprint, attack, use, inventory, chat, command, drop, perspective, hide_gui, hotbar1〜hotbar9
+- `command` は「/」が入力された状態でチャットを開く動作です（ゲームの `button.console`）。この行がない古い controls.ini でも、Slash キーに割り当てられます（割り当てたくないときは `command =` と空にします）
 - ゲーム内部のボタン名（例: `button.sneak_toggle = Z`）も直接書けます
 - `[controls]`・`[mouse]`・`[ui]`・`max_fps` は、保存したあと次に画面を開閉したとき（ワールドに入る、インベントリを閉じるなど）に反映されます
 - `fullscreen`・`vsync`・`[remote]` は、次回の起動時に反映されます
@@ -338,8 +344,9 @@ iPhone にアプリを入れる必要はありません。
   接続したときに開いていた画面は、閉じて開き直すとポケット版になります
 - マルチタッチに対応しています（十字キーを押しながら視点移動など）。iPhone を縦に持つと画面を 90 度回して表示します
 - スニークは実機と同じく、十字キー中央のボタンをダブルタップです（もう一度ダブルタップで解除）
-- 画面上のポーズボタンの右に **F1・F3・F5・C** のボタンがあり、PC のキーと同じ働きをします
-  （F1：GUI の表示 / 非表示、F3：デバッグ画面、F5：視点切り替え、C：押している間ズーム）。
+- 画面上のポーズボタンの右に **F1・F2・F3・F5・C** のボタンがあり、PC のキーと同じ働きをします
+  （F1：GUI の表示 / 非表示、F2：スクリーンショット・長押しで画面録画の開始 / 終了、F3：デバッグ画面、F5：視点切り替え、C：押している間ズーム）。
+  スクリーンショットと動画は PC のデータフォルダの `screenshots` に保存され、メッセージはタッチ操作のボタンと重ならないよう画面の左上に出ます。Mod のボタン（`emu_overlay_button`）は、F1・F2・F3・F5・C と同じゲームのタッチボタンとして画面の左上に出ます（ゲームが描くので、スクリーンショットと動画にも写ります。F2 のメッセージはその下に出ます）。
   F1 で GUI を消すとこれらのボタンも見えなくなりますが、同じ場所をもう一度タップすると元に戻ります
 - 接続中はゲームを 60fps で動かします（iOS と同じ。ダブルタップの判定などがフレーム数で行われるため）
 - 文字入力欄（チャット、ワールド名、サーバーのアドレスなど）を選ぶと iPhone の画面上部に入力欄が出ます。
@@ -535,7 +542,7 @@ iPhone の写真・ファイル選択。PNG / JPEG / BMP / GIF のファイル�
 `emu_sound_playing` / `emu_sound_free`（MP3 / Ogg Vorbis / WAV をエミュレータ側でデコードし、ゲームの音声に混ぜて PC と iPhone に出します）、
 MMD モーション（.vmd）の選択 `emu_pick_motion_begin`、テクスチャのフォルダの選択 `emu_pick_textures_begin`（PC のみ。フォルダと
 そのサブフォルダの画像を ZIP にまとめて渡します。画像がなければ空の ZIP、iPhone 接続中はすぐにキャンセル扱い）、選んだファイルの名前 `emu_pick_name`、キーの状態 `emu_key_down`、
-iPhone の画面の左上に出すボタン `emu_overlay_button` / `emu_overlay_taps`（ゲームのボタンの画像とフォントで、半透明で表示します）、
+タッチ操作の画面の左上に出すボタン `emu_overlay_button` / `emu_overlay_taps`（F1・F2・F3・F5・C と同じゲームのタッチボタンとして、ゲームが描きます）、
 Mod 独自の入力欄を iPhone のキーボードで入力させる `emu_text_input` / `emu_text_input_poll`（iPhone の画面の上に入力欄を出し、打った文字を
 ゲームではなく Mod に渡します。PC のキー入力はそのままゲームに届きます）、スキンメッシュ（MMD モデルなど）の
 スキニング `emu_skin`、描く三角形の選別（裏面の除外・両面の表裏の選択）`emu_cull_triangles`、ゲームの頂点形式での書き込み
@@ -568,7 +575,7 @@ Visual Studio の「新しいプロジェクトの作成」から作る場合は
 | `EMU_WINDOW_SIZE=1600x900` | ウィンドウサイズ（ピクセル） |
 | `EMU_SCREENSHOT=<dir>` / `EMU_SCREENSHOT_EVERY=<秒>` / `EMU_SCREENSHOT_FROM=<秒>` | フレームを BMP で保存（FROM: 起動から何秒後に撮り始めるか） |
 | `EMU_RECORD=<file.mp4>` / `EMU_RECORD_FROM=<秒>` / `EMU_RECORD_SECONDS=<秒>` / `EMU_RECORD_FPS=<fps>` / `EMU_RECORD_WIDTH=<px>` | 画面を動画（H.264 の mp4）で録画（FROM: 起動から何秒後に始めるか、既定 0。SECONDS: 長さ、既定 20。FPS: 既定 30。WIDTH: 幅、既定 1280、0 で元の大きさ）。ffmpeg が必要です（PATH から、または `EMU_FFMPEG=<ffmpeg.exe のパス>`）。エンコードは別スレッドで、追いつかないフレームは捨てます。動画の時間はゲームの時間と同じです（遅いフレームは繰り返し） |
-| `EMU_AUTOTAP="25:640,370;90:key=E;92:keydown=W;94:keyup=W;95:mouse=100,0;96:mbutton=1,1;97:down=300,200;97.5:pos=400,200;98:up=400,200"` | 指定秒にタップ / キー / マウス入力（自動テスト用。`down` / `pos` / `up` はその位置で左ボタンを押す / ポインタを動かす / 離す：ドラッグ） |
+| `EMU_AUTOTAP="25:640,370;90:key=E;92:keydown=W;94:keyup=W;95:mouse=100,0;96:mbutton=1,1;97:down=300,200;97.5:pos=400,200;98:up=400,200;99:type=/;100:touchdown=718,21;101:touchup=718,21"` | 指定秒にタップ / キー / マウス入力（自動テスト用。`down` / `pos` / `up` はその位置で左ボタンを押す / ポインタを動かす / 離す：ドラッグ。`type` はキーボードと同じく、キーを押す・文字・キーを離すの順で 1 文字入力。`touchdown` / `touchup` はその位置に指を置く / 離す：長押しのタッチ） |
 | `EMU_NET_PORT_OFFSET=<n>` | ゲームが使うポート（19132 / 19133）を n だけずらします（同じ PC でエミュレータを 2 つ起動して、片方からもう片方の LAN ゲームに参加するテスト用） |
 | `EMU_WATCHDOG=<秒>` | 定期的に全ゲストスレッドのレジスタ/バックトレースを出力 |
 | `EMU_TRACE_EXCEPTIONS=1` | ホスト側の first-chance 例外と直前の GL 呼び出しを出力 |

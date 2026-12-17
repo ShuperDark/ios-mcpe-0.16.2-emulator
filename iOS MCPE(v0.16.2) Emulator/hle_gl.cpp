@@ -679,6 +679,18 @@ void smooth_look() {
 std::atomic<bool> g_touch_zoom{false};
 HLE_FUNC(emu_zoom_active, int, ()) { return window::zoom_held() || g_touch_zoom ? 1 : 0; }
 HLE_FUNC(emu_touch_zoom, void, (int on)) { g_touch_zoom = on != 0; }
+// the HUD drawn (guest/EmuShaders/debug_screen.cpp, every frame of a world: also under its screens): F2 works then
+std::atomic<double> g_hud_at{-1e9};
+HLE_FUNC(emu_hud_seen, void, ()) { g_hud_at = window::now(); }
+// the touch controls' F2 button: as the F2 key (pressed / let go)
+HLE_FUNC(emu_shot_key, void, (int down)) { window::shot_key(down != 0); }
+// F2's last message (drawn by the guest as Java's chat line: \x01 ... \x02 underlined) and how old it is (seconds)
+// touch: a phone is connected (its touch controls are on the screen; the guest also sees its touch buttons drawn): the
+// guest puts the message at the top
+HLE_FUNC(emu_notice, int, (char* out, u64 n, double* age, int* touch)) {
+    if (touch) *touch = window::phone_connected() ? 1 : 0;
+    return window::notice(out, (size_t)n, age);
+}
 
 // ---- Java's debug screen (F3; drawn by guest/EmuShaders/debug_screen.cpp) ----
 // F3 in the world (or the touch controls' F3 button) shows / hides it, as Java's showDebugInfo; it stays as it is
@@ -835,6 +847,13 @@ HLE_FUNC_R(emu_poll_events, int, (window::Event* out, int max)) {
             continue;
         case window::EvKeyDown:
         case window::EvKeyUp:
+            // F2: a screenshot; held, a screen recording (as Java's F2; not a key of the game's). In a world only (playing,
+            // or a screen over it: its HUD was drawn just now); its release always (pressed in the world)
+            if (e.id == 0x71 /* VK_F2 */ && ready && !window::text_input_active()) {
+                bool world = patches::in_world() || window::now() - g_hud_at.load() < 0.5;
+                if (!(e.mods & 0x100) && (world || e.type == window::EvKeyUp)) window::shot_key(e.type == window::EvKeyDown);
+                continue;
+            }
             // F3 in the world: Java's debug screen (not a key of the game's)
             if (e.id == 0x72 /* VK_F3 */ && ready && patches::in_world() && !window::text_input_active()) {
                 if (e.type == window::EvKeyDown && !(e.mods & 0x100)) g_debug_screen = !g_debug_screen;

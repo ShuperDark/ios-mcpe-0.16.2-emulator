@@ -62,5 +62,10 @@ void set_game_size(int w, int h);    // render at w x h instead of the window si
 void set_title_suffix(const char* t);
 bool phone_connected();              // set_game_size is in effect (window thread)
 void* native_handle();               // HWND
+// F2 (screenshots and screen recordings, <data>/screenshots): the key or the touch button pressed / let go
+void set_capture_dir(const std::wstring& dir);
+void shot_key(bool down);
+void audio_tap(const int16_t* samples, int frames, int rate);  // the game's sound (stereo; recorded while F2 records)
+int notice(char* out, size_t n, double* age);  // the last message ("" none) and how old it is (seconds)
 
 }  // namespace window

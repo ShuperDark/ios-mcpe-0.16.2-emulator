@@ -266,6 +266,7 @@ HLE_FUNC(emu_audio_write, void, (const int16_t* samples, int frames)) {
     static std::vector<int16_t> mixed;
     mixed.assign(samples, samples + size_t(frames) * 2);
     if (mix_mod_sounds(mixed.data(), frames, g_rate)) samples = mixed.data();
+    window::audio_tap(samples, frames, g_rate);  // (F2's screen recording: the game's sound)
     // a connected phone gets a copy; the PC device keeps pacing the render thread, silent if asked
     static std::vector<int16_t> silence;
     if (remote::audio(samples, frames, g_rate)) {
@@ -332,9 +333,23 @@ HLE_FUNC(emu_pick_name, int, (char* out, size_t n)) {
     }
     return (int)name.size();
 }
-// for mods: a button on the connected phone's screen (left edge); mode 0 hidden, 1 shown, 2 transparent
+// for mods: a button among the game's touch controls (top left); mode 0 hidden, 1 shown, 2 transparent
 HLE_FUNC(emu_overlay_button, void, (int mode, const char* label)) { remote::set_overlay_button(mode, label ? label : ""); }
 HLE_FUNC(emu_overlay_taps, int, ()) { return remote::overlay_taps(); }
+// for the touch controls (guest EmuShaders: debug_screen.cpp): that button's mode and label (UTF-8 into out, n bytes
+// with the 0), and its taps
+HLE_FUNC(emu_overlay_state, int, (char* out, size_t n)) {
+    std::string label;
+    int mode = remote::overlay_state(label);
+    if (out && n) {
+        size_t k = label.size() < n - 1 ? label.size() : n - 1;
+        while (k > 0 && k < label.size() && ((unsigned char)label[k] & 0xC0) == 0x80) k--;
+        memcpy(out, label.data(), k);
+        out[k] = 0;
+    }
+    return mode;
+}
+HLE_FUNC(emu_overlay_tap, void, ()) { remote::overlay_tap(); }
 // for mods: a text field of the mod's own: the connected phone's keyboard; its characters through emu_text_input_poll
 HLE_FUNC(emu_text_input, void, (int on)) { remote::set_mod_text_input(on != 0); }
 HLE_FUNC(emu_text_input_poll, int, (uint32_t* out, int max)) { return out && max > 0 ? remote::mod_text_poll(out, max) : 0; }

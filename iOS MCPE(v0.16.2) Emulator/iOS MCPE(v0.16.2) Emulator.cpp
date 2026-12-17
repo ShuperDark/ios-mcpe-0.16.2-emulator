@@ -12,6 +12,7 @@
 #include "remote.h"
 #include "shaderpack.h"
 #include "vopts.h"
+#include "window.h"
 #include "cpu.h"
 #include "hle.h"
 #include "macho.h"
@@ -257,6 +258,7 @@ int wmain(int argc, wchar_t** argv) {
     log_open_file(narrow((root / L"emulator.log").wstring()));
     LOGI("iOS MCPE 0.16.2 emulator starting; data dir %s", narrow(root.wstring()).c_str());
     controls::init((root / L"controls.ini").wstring());
+    window::set_capture_dir((root / L"screenshots").wstring());  // F2: screenshots, screen recordings
     vopts::init(root.wstring());       // <data>/optionsof.txt
     shaderpack::init(root.wstring());  // <data>/shaders
     // 1 ms timer resolution: frame pacing and the guest's sleeps / timed waits would
